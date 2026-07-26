@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voice Booking Agent</title>
+  <link rel="stylesheet" href="src/styles.css" />
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>Book a Doctor -- Voice Assistant</h1>
+      <p id="status" class="status">Connecting...</p>
+    </header>
+
+    <section class="conversation" id="conversation" aria-live="polite"></section>
+
+    <footer>
+      <button id="talk-btn" disabled>Hold to talk</button>
+      <p class="hint">Press and hold the button, ask your question, then release.</p>
+    </footer>
+  </main>
+
+  <script>
+    // Override by setting this before src/main.js loads (e.g. a small
+    // config.js baked in per-environment) if the gateway isn't reachable
+    // at the same host on port 8000/30800 -- e.g. minikube NodePort access.
+    window.GATEWAY_WS_URL =
+      window.GATEWAY_WS_URL ||
+      `ws://${location.hostname}:${location.port === "8080" ? 8000 : 30800}/ws/voice`;
+  </script>
+  <script src="src/main.js"></script>
+</body>
+</html>

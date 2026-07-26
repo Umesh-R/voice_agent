@@ -1,0 +1,33 @@
+# Optional second pass once NodePort access works (see plan). Requires
+# an ingress controller (e.g. `minikube addons enable ingress`) and, for
+# mic access from a non-localhost hostname, TLS -- getUserMedia requires
+# a secure context. Add a tls: block + cert-manager or a self-signed
+# secret before relying on this for anything beyond localhost testing.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: voice-booking
+  namespace: voice-booking
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: voice-booking.local
+      http:
+        paths:
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

@@ -1,0 +1,59 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+  stt-service:
+    build: ./stt-service
+    ports:
+      - "8001:8001"
+    environment:
+      - WHISPER_MODEL=base.en
+
+  tts-service:
+    build: ./tts-service
+    ports:
+      - "8002:8002"
+    environment:
+      - PIPER_VOICE=en_US-lessac-medium
+
+  mock-booking-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.mock-booking
+    ports:
+      - "8003:8003"
+
+  gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.gateway
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - REDIS_HOST=redis
+      - STT_SERVICE_URL=http://stt-service:8001
+      - TTS_SERVICE_URL=http://tts-service:8002
+      - BOOKING_API_BASE_URL=http://mock-booking-api:8003
+    depends_on:
+      - redis
+      - stt-service
+      - tts-service
+      - mock-booking-api
+
+  frontend:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on:
+      - gateway
+
+volumes:
+  redis-data:

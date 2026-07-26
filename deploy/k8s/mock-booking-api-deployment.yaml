@@ -1,0 +1,44 @@
+# Optional: only needed for an end-to-end k8s smoke test of the booking
+# flow before the real company booking API credentials are available.
+# Point secret-booking-api.yaml's BOOKING_API_BASE_URL at
+# http://mock-booking-api:8003 to use this.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-booking-api
+  namespace: voice-booking
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-booking-api
+  template:
+    metadata:
+      labels:
+        app: mock-booking-api
+    spec:
+      containers:
+        - name: mock-booking-api
+          image: voice-booking-mock-booking:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8003
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-booking-api
+  namespace: voice-booking
+spec:
+  selector:
+    app: mock-booking-api
+  ports:
+    - port: 8003
+      targetPort: 8003

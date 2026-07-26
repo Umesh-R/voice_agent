@@ -1,0 +1,118 @@
+:root {
+  color-scheme: light dark;
+  --accent: #2563eb;
+  --bg: #ffffff;
+  --fg: #111827;
+  --bubble-user: #2563eb;
+  --bubble-agent: #f3f4f6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f19;
+    --fg: #e5e7eb;
+    --bubble-agent: #1f2937;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.app {
+  max-width: 640px;
+  margin: 0 auto;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 1.5rem;
+}
+
+header h1 {
+  font-size: 1.25rem;
+  margin: 0 0 0.25rem;
+}
+
+.status {
+  margin: 0;
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.conversation {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 0;
+}
+
+.bubble {
+  max-width: 80%;
+  padding: 0.6rem 0.9rem;
+  border-radius: 0.9rem;
+  line-height: 1.4;
+  font-size: 0.95rem;
+}
+
+.bubble.user {
+  align-self: flex-end;
+  background: var(--bubble-user);
+  color: white;
+  border-bottom-right-radius: 0.2rem;
+}
+
+.bubble.agent {
+  align-self: flex-start;
+  background: var(--bubble-agent);
+  border-bottom-left-radius: 0.2rem;
+}
+
+.bubble.error {
+  align-self: center;
+  background: transparent;
+  color: #dc2626;
+  font-size: 0.85rem;
+}
+
+footer {
+  text-align: center;
+  padding-top: 1rem;
+}
+
+#talk-btn {
+  width: 100%;
+  padding: 1rem;
+  font-size: 1rem;
+  font-weight: 600;
+  border: none;
+  border-radius: 0.75rem;
+  background: var(--accent);
+  color: white;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+#talk-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#talk-btn.recording {
+  background: #dc2626;
+}
+
+.hint {
+  font-size: 0.8rem;
+  opacity: 0.6;
+  margin: 0.5rem 0 0;
+}
