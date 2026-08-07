@@ -7,9 +7,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A voice AI agent for a Bangalore-based online doctor-appointment-booking
 company. Browser mic in/out over a WebSocket, a LangGraph agent that either
 answers company/FAQ questions or drives a booking flow against the company's
-REST API, self-hosted STT/TTS to keep it budget-friendly, and Redis doing
-triple duty as the LangGraph checkpointer, FAQ semantic cache, and TTS audio
-cache. Designed to run on a local Kubernetes cluster (minikube/k3s).
+REST API, budget-friendly STT/TTS (self-hosted faster-whisper + free
+Microsoft edge-tts), and Redis doing triple duty as the LangGraph
+checkpointer, FAQ semantic cache, and TTS audio cache. Designed to run on a
+local Kubernetes cluster (minikube/k3s).
 
 ## Commands
 
@@ -55,9 +56,9 @@ commands for tools that aren't wired up.
 
 Five deployable units, each independently scalable in `deploy/k8s/`:
 `frontend` (static nginx), `gateway` (FastAPI, hosts the LangGraph agent
-in-process), `stt-service` (faster-whisper), `tts-service` (Piper), `redis`.
-There is no separate "agent" service -- LangGraph runs inside the gateway
-process; conversation state lives in Redis so the gateway itself is
+in-process), `stt-service` (faster-whisper), `tts-service` (edge-tts),
+`redis`. There is no separate "agent" service -- LangGraph runs inside the
+gateway process; conversation state lives in Redis so the gateway itself is
 stateless and can scale horizontally.
 
 WebSocket protocol (`backend/app/ws_handler.py`, `frontend/src/main.js`) is
@@ -94,6 +95,17 @@ Key things that aren't obvious from any single file:
   `reschedule_appointment`) has just completed, so `intent_router` can
   short-circuit straight back to the booking branch on the next turn
   instead of re-classifying (see `_TERMINAL_TOOLS` in `booking_agent.py`).
+- **Mid-booking interruptions are handled entirely in `intent_router`**,
+  never by the booking LLM: an off-topic question during a booking gets a
+  canned "exit the booking?" confirmation (route `finalize` goes straight
+  to `response_finalizer`, zero LLM calls). A yes resets `booking_context`
+  and answers the question on the faq branch prefixed with a reset notice;
+  a no (or anything unclear -- never reset without an explicit yes) marks
+  the booking `paused`, and every subsequent faq answer is suffixed with an
+  offer to continue until the user resumes booking. The flow's state
+  (`awaiting_exit_confirmation`, `pending_question`, `paused`) lives inside
+  `booking_context`; the wrapping text is applied via `response_prefix` /
+  `response_suffix` in `response_finalizer`.
 - **The semantic cache is only ever read/written on the `faq` branch.**
   Booking answers are user- and date-specific and must never be cached.
 - **Prompt caching**: both `FAQ_SYSTEM_PROMPT` and `BOOKING_SYSTEM_PROMPT`
@@ -141,10 +153,22 @@ paraphrase.
 
 ### STT/TTS services (`stt-service/`, `tts-service/`)
 
-Self-hosted and CPU-only by design (faster-whisper `base.en`/`small.en`,
-Piper) to keep marginal cost near zero on a local cluster. Both Dockerfiles
-bake the model/voice into the image at build time so pods don't depend on
-outbound network access to Hugging Face at startup. `app/audio/stt_client.py`
-/ `tts_client.py` are the swap points if these are ever replaced with a
-managed API (Groq Whisper, Deepgram, Google/Amazon TTS) -- keep their
-method signatures stable so that's a config change, not a rewrite.
+**STT is self-hosted and CPU-only** (faster-whisper `base.en`/`small.en`) to
+keep marginal cost near zero. Its Dockerfile bakes the model into the image
+at build time, so the pod doesn't depend on outbound network access at
+startup or per-request.
+
+**TTS is `edge-tts`** -- Microsoft's free online neural voices, no API key.
+Unlike STT, this is *not* self-hosted: `tts-service/main.py` calls out to
+Microsoft's Edge TTS endpoint on every `/synthesize` request, so the pod
+needs outbound network access and synthesis latency includes a network
+round trip. It's free and near-zero-maintenance (no model/voice to bake in
+or update), which is why it was chosen over self-hosting something like
+Piper -- but it's a different tradeoff (external dependency, not offline)
+worth knowing about if this ever needs to run somewhere without egress.
+Default voice is `en-IN-NeerjaNeural` (`TTS_VOICE` env var / `config.py`).
+
+`app/audio/stt_client.py` / `tts_client.py` are the swap points if either
+service is ever replaced (Groq Whisper, Deepgram, Google/Amazon TTS,
+self-hosted Piper again, etc.) -- keep their method signatures stable so
+that's a config change, not a rewrite.

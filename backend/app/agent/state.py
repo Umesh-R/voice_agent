@@ -9,8 +9,10 @@ class ConversationState(TypedDict, total=False):
     patient_id: str | None
     messages: Annotated[list[AnyMessage], add_messages]
     user_utterance: str
-    route: Literal["faq", "booking", "clarify"]
+    route: Literal["faq", "booking", "clarify", "finalize"]
     cache_hit: bool
     cache_answer: str | None
     booking_context: dict
     final_response_text: str | None
+    response_prefix: str | None
+    response_suffix: str | None

@@ -2,9 +2,11 @@
 
 Browser-based voice AI agent for a Bangalore online doctor-appointment-booking
 company. LangGraph-orchestrated agent (Claude Haiku 4.5) answers company/FAQ
-questions and books appointments through the company's booking API. Self-hosted
-STT (faster-whisper) and TTS (Piper) keep it budget-friendly; Redis backs the
-FAQ semantic cache, TTS audio cache, and LangGraph conversation checkpointer.
+questions and books appointments through the company's booking API. STT is
+self-hosted faster-whisper (CPU, no marginal cost); TTS is Microsoft's free
+edge-tts service (no API key, but it's an external call, not self-hosted --
+the tts-service pod needs outbound network access). Redis backs the FAQ
+semantic cache, TTS audio cache, and LangGraph conversation checkpointer.
 
 See `deploy/k8s` for the Kubernetes topology and the plan document for full
 architecture rationale.

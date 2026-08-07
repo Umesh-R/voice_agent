@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     # STT / TTS services
     stt_service_url: str = "http://localhost:8001"
     tts_service_url: str = "http://localhost:8002"
-    tts_voice: str = "en_US-lessac-medium"
+    tts_voice: str = "en-IN-NeerjaNeural"
 
     # Booking API
     booking_api_base_url: str = "http://localhost:8003"

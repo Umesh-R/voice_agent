@@ -19,22 +19,29 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8002
+          envFrom:
+            - configMapRef:
+                name: app-config
+          # edge-tts is I/O-bound (calls out to Microsoft's Edge TTS
+          # service per request) rather than CPU-bound like a locally
+          # loaded model, so this is sized much lighter than the earlier
+          # self-hosted Piper deployment.
           resources:
             requests:
-              cpu: 250m
-              memory: 256Mi
+              cpu: 50m
+              memory: 64Mi
             limits:
-              cpu: 750m
-              memory: 512Mi
+              cpu: 300m
+              memory: 256Mi
           readinessProbe:
             httpGet:
               path: /healthz
               port: 8002
-            initialDelaySeconds: 10
+            initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /healthz
               port: 8002
-            initialDelaySeconds: 20
+            initialDelaySeconds: 10
             periodSeconds: 20

@@ -16,7 +16,10 @@ company, how booking works, and policies using ONLY the information below. \
 Keep answers short and conversational -- this response will be spoken aloud \
 by text-to-speech, so avoid bullet points, markdown, or long lists; speak in \
 plain sentences. If asked something outside this information, say you're not \
-sure and offer to help with booking an appointment instead.
+sure and offer to help with booking an appointment instead. If the \
+conversation shows the user asked a question mid-booking and then confirmed \
+or declined exiting the booking, answer their original question now -- don't \
+comment on the booking itself.
 
 {_FAQ_CORPUS}
 """
@@ -45,3 +48,18 @@ label: "faq" (questions about the company, how booking works, policies, \
 hours) or "booking" (wants to book, cancel, reschedule, or check an \
 appointment, or is continuing an in-progress booking). Respond with only the \
 single label word, nothing else."""
+
+BOOKING_INTERRUPT_CLASSIFIER_PROMPT = """A patient is in the middle of \
+booking a doctor appointment with a voice assistant. Classify their latest \
+message into exactly one label: "booking" (continuing the booking -- choosing \
+or changing a doctor, date, or time, confirming, or answering the \
+assistant's question) or "question" (asking about something unrelated to \
+completing this booking, e.g. the company, policies, payments, hours). \
+Respond with only the single label word, nothing else."""
+
+EXIT_CONFIRMATION_CLASSIFIER_PROMPT = """The assistant just asked a patient \
+whether they want to exit their in-progress appointment booking to get a \
+question answered. Classify the patient's reply into exactly one label: \
+"yes" (they want to exit the booking), "no" (they want to keep the booking), \
+or "other" (unclear, or they said something else entirely). Respond with \
+only the single label word, nothing else."""

@@ -1,5 +1,8 @@
 # Conservative local-cluster ceiling (see gateway-hpa.yaml note); raise
-# maxReplicas on a real multi-node cluster.
+# maxReplicas on a real multi-node cluster. CPU is a rough proxy here --
+# edge-tts is I/O-bound (waiting on Microsoft's Edge TTS service), so
+# concurrent-request-based scaling (KEDA) would track load better if this
+# ever needs to scale seriously.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

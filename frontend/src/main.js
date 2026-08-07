@@ -92,7 +92,7 @@
       return;
     }
     isPlaying = true;
-    const blob = new Blob([next], { type: "audio/wav" });
+    const blob = new Blob([next], { type: "audio/mpeg" });
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     audio.onended = () => {

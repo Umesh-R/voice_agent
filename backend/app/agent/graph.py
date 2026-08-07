@@ -18,6 +18,10 @@ def _route_after_intent(state: ConversationState) -> str:
         return "booking_agent"
     if route == "clarify":
         return "faq_answer"
+    if route == "finalize":
+        # intent_router already produced a canned control response (e.g. the
+        # exit-booking confirmation question) -- nothing left to generate.
+        return "response_finalizer"
     return "semantic_cache_check"
 
 
@@ -46,7 +50,7 @@ def build_graph() -> StateGraph:
     graph.add_conditional_edges(
         "intent_router",
         _route_after_intent,
-        ["semantic_cache_check", "faq_answer", "booking_agent"],
+        ["semantic_cache_check", "faq_answer", "booking_agent", "response_finalizer"],
     )
     graph.add_conditional_edges(
         "semantic_cache_check",

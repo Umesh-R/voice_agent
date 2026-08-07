@@ -7,14 +7,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py .
 
-# Bake the voice model into the image at build time, same rationale as
-# the STT service -- self-contained, no runtime dependency on external
-# hosts for a budget local-cluster deployment.
-ARG PIPER_VOICE=en_US-lessac-medium
-ENV PIPER_VOICE=${PIPER_VOICE}
-ENV PIPER_VOICE_DIR=/app/voices
-RUN mkdir -p /app/voices \
-    && python -m piper.download_voices ${PIPER_VOICE} --data-dir /app/voices
+# No model to bake in -- edge-tts calls out to Microsoft's Edge read-aloud
+# service at synthesis time, so this pod needs outbound network access
+# (unlike stt-service, which is fully self-contained).
+ENV TTS_VOICE=en-IN-NeerjaNeural
 
 EXPOSE 8002
 
