@@ -22,7 +22,13 @@ _DOCTORS = [
 ]
 
 _appointments: dict[str, dict] = {}
-_idempotency_seen: dict[str, str] = {}  # idempotency_key -> appointment_id
+_idempotency_seen: dict[str, str] = {}  # create: idempotency_key -> appointment_id
+_op_idempotency: dict[str, dict] = {}  # cancel/reschedule: Idempotency-Key -> response
+_call_counts: dict[str, int] = {}  # endpoint -> HTTP hits (dedup'd or not), for tests
+
+
+def _count(endpoint: str) -> None:
+    _call_counts[endpoint] = _call_counts.get(endpoint, 0) + 1
 
 
 @app.get("/doctors")
@@ -51,8 +57,11 @@ def get_availability(doctor_id: str, date: str):
 
 @app.post("/appointments")
 async def create_appointment(request: Request):
+    _count("create")
     body = await request.json()
-    idempotency_key = body.get("idempotency_key")
+    # Header takes precedence; body field kept for back-compat with the
+    # originally assumed contract shape.
+    idempotency_key = request.headers.get("Idempotency-Key") or body.get("idempotency_key")
     if idempotency_key and idempotency_key in _idempotency_seen:
         appt_id = _idempotency_seen[idempotency_key]
         return _appointments[appt_id]
@@ -76,6 +85,21 @@ async def create_appointment(request: Request):
     return appt
 
 
+@app.get("/appointments")
+def list_appointments(patient_id: str | None = None):
+    """Stub convenience for testing multiple patients -- lets you prove a
+    booking landed on the right one instead of inferring it from chat text.
+
+    Deliberately NOT mirrored in BookingClient or in the assumed contract
+    documented in booking_client.py: the agent gains no new capability
+    from this, and the real-API surface stays exactly as documented.
+    """
+    appts = list(_appointments.values())
+    if patient_id:
+        appts = [a for a in appts if a["patient_id"] == patient_id]
+    return appts
+
+
 @app.get("/appointments/{appointment_id}")
 def get_appointment(appointment_id: str):
     appt = _appointments.get(appointment_id)
@@ -85,23 +109,41 @@ def get_appointment(appointment_id: str):
 
 
 @app.post("/appointments/{appointment_id}/cancel")
-def cancel_appointment(appointment_id: str):
+def cancel_appointment(appointment_id: str, request: Request):
+    _count("cancel")
+    idempotency_key = request.headers.get("Idempotency-Key")
+    if idempotency_key and idempotency_key in _op_idempotency:
+        return _op_idempotency[idempotency_key]
     appt = _appointments.get(appointment_id)
     if not appt:
         raise HTTPException(404, "appointment not found")
     appt["status"] = "cancelled"
+    if idempotency_key:
+        _op_idempotency[idempotency_key] = dict(appt)
     return appt
 
 
 @app.post("/appointments/{appointment_id}/reschedule")
 async def reschedule_appointment(appointment_id: str, request: Request):
+    _count("reschedule")
+    idempotency_key = request.headers.get("Idempotency-Key")
+    if idempotency_key and idempotency_key in _op_idempotency:
+        return _op_idempotency[idempotency_key]
     appt = _appointments.get(appointment_id)
     if not appt:
         raise HTTPException(404, "appointment not found")
     body = await request.json()
     appt["slot_time"] = body.get("new_slot_time")
     appt["status"] = "rescheduled"
+    if idempotency_key:
+        _op_idempotency[idempotency_key] = dict(appt)
     return appt
+
+
+@app.get("/_stats")
+def stats():
+    """Test-only: raw HTTP hit counts per endpoint."""
+    return dict(_call_counts)
 
 
 @app.post("/_reset")
@@ -109,4 +151,6 @@ def reset():
     """Test-only helper to clear state between test runs."""
     _appointments.clear()
     _idempotency_seen.clear()
+    _op_idempotency.clear()
+    _call_counts.clear()
     return {"ok": True}

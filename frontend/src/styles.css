@@ -46,6 +46,20 @@ header h1 {
   opacity: 0.7;
 }
 
+/* Which patient this tab is acting as. Deliberately understated when
+   anonymous and highlighted when identified, so a glance tells you which
+   of several open tabs you are looking at. */
+.patient-badge {
+  margin: 0.25rem 0 0;
+  font-size: 0.75rem;
+  opacity: 0.55;
+}
+
+.patient-badge.is-identified {
+  opacity: 1;
+  font-weight: 600;
+}
+
 .conversation {
   flex: 1;
   overflow-y: auto;
@@ -88,31 +102,74 @@ footer {
   padding-top: 1rem;
 }
 
-#talk-btn {
-  width: 100%;
-  padding: 1rem;
-  font-size: 1rem;
+.hint {
+  font-size: 0.8rem;
+  opacity: 0.6;
+  margin: 0.5rem 0 0;
+}
+
+.bubble.interim {
+  opacity: 0.6;
+  font-style: italic;
+}
+
+.composer {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.composer input {
+  flex: 1;
+  padding: 0.7rem 0.9rem;
+  font-size: 0.95rem;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.composer button[type="submit"] {
+  padding: 0.7rem 1rem;
   font-weight: 600;
   border: none;
   border-radius: 0.75rem;
   background: var(--accent);
   color: white;
   cursor: pointer;
-  touch-action: none;
-  user-select: none;
 }
 
-#talk-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.mic-toggle {
+  padding: 0.7rem 0.9rem;
+  font-size: 1rem;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  cursor: pointer;
 }
 
-#talk-btn.recording {
-  background: #dc2626;
+.mic-toggle.active {
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
-.hint {
-  font-size: 0.8rem;
-  opacity: 0.6;
-  margin: 0.5rem 0 0;
+.bubble .mic-tag {
+  font-size: 0.75rem;
+  opacity: 0.8;
+  margin-right: 0.3rem;
+}
+
+.bubble.agent code {
+  background: rgba(128, 128, 128, 0.2);
+  border-radius: 0.25rem;
+  padding: 0 0.25rem;
+  font-size: 0.85em;
+}
+
+.bubble.agent ul {
+  margin: 0.3rem 0;
+  padding-left: 1.2rem;
+}
+
+.bubble.agent a {
+  color: var(--accent);
 }

@@ -18,6 +18,11 @@ dependencies = [
     "pydantic-settings>=2.6",
     "numpy>=1.26",
     "fastembed>=0.4",
+    "dateparser>=1.2",
+    "prometheus-client>=0.21",
+    "opentelemetry-api>=1.27",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +30,13 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "fakeredis>=2.26",
+]
+# Continuous (open-mic) voice mode. Kept optional because it pulls torch:
+# text-only deployments and the push-to-talk path don't need it, and the
+# gateway degrades to "please type instead" if the import fails.
+voice = [
+    "silero-vad>=5.1",
+    "torch>=2.2",
 ]
 
 [tool.pytest.ini_options]

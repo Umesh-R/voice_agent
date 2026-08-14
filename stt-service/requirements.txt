@@ -3,3 +3,4 @@ uvicorn[standard]==0.32.1
 faster-whisper==1.1.0
 requests>=2.31  # faster-whisper 1.1.0 imports requests but does not declare it
 python-multipart==0.0.17
+redis>=5.1  # queue-worker transport (REDIS_URL); unused in plain HTTP mode

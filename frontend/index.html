@@ -11,13 +11,26 @@
     <header>
       <h1>Book a Doctor -- Voice Assistant</h1>
       <p id="status" class="status">Connecting...</p>
+      <!-- Which patient this tab is acting as (?patient_id=pat-1). With
+           several near-identical tabs open this badge is the only thing
+           stopping you misreading which persona you are testing. -->
+      <p id="patient-badge" class="patient-badge">Anonymous</p>
     </header>
 
     <section class="conversation" id="conversation" aria-live="polite"></section>
 
     <footer>
-      <button id="talk-btn" disabled>Hold to talk</button>
-      <p class="hint">Press and hold the button, ask your question, then release.</p>
+      <!-- Voice is an optional mode layered over the text-first composer:
+           the mic toggle is a persistent on/off mode (hands-free, not
+           push-to-talk) and the text box stays usable at all times. -->
+      <form id="composer" class="composer">
+        <button type="button" id="mic-toggle" class="mic-toggle" aria-pressed="false"
+                title="Toggle voice mode">&#127908;</button>
+        <input id="text-input" type="text" placeholder="Type a message..."
+               autocomplete="off" />
+        <button type="submit" id="send-btn">Send</button>
+      </form>
+      <p class="hint" id="hint">Type a message, or tap the mic for voice mode.</p>
     </footer>
   </main>
 
@@ -25,9 +38,9 @@
     // Override by setting this before src/main.js loads (e.g. a small
     // config.js baked in per-environment) if the gateway isn't reachable
     // at the same host on port 8000/30800 -- e.g. minikube NodePort access.
-    window.GATEWAY_WS_URL =
-      window.GATEWAY_WS_URL ||
-      `ws://${location.hostname}:${location.port === "8080" ? 8000 : 30800}/ws/voice`;
+    window.GATEWAY_WS_BASE =
+      window.GATEWAY_WS_BASE ||
+      `ws://${location.hostname}:${location.port === "8080" ? 8000 : 30800}`;
   </script>
   <script src="src/main.js"></script>
 </body>

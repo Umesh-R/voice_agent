@@ -9,19 +9,27 @@ from __future__ import annotations
 
 from langchain_core.messages import SystemMessage, ToolMessage
 
-from app.agent.llm import get_booking_llm
-from app.agent.prompts.system_prompt import BOOKING_SYSTEM_PROMPT
-from app.agent.state import ConversationState
-
-_SYSTEM_MESSAGE = SystemMessage(
-    content=[
-        {
-            "type": "text",
-            "text": BOOKING_SYSTEM_PROMPT,
-            "cache_control": {"type": "ephemeral"},
-        }
-    ]
+from app.agent.llm import get_booking_llm, message_text
+from app.agent.prompts.system_prompt import (
+    BOOKING_SYSTEM_PROMPT_TEXT,
+    BOOKING_SYSTEM_PROMPT_VOICE,
 )
+from app.agent.state import ConversationState
+from app.observability import traced_llm_invoke
+
+
+def _cached_system_message(text: str) -> SystemMessage:
+    return SystemMessage(
+        content=[{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+    )
+
+
+# One byte-stable variant per modality; selection on state["modality"] is
+# the single permitted modality branch inside the graph.
+_SYSTEM_MESSAGES = {
+    "text": _cached_system_message(BOOKING_SYSTEM_PROMPT_TEXT),
+    "voice": _cached_system_message(BOOKING_SYSTEM_PROMPT_VOICE),
+}
 
 # Tool calls that end a booking flow -- once one of these has just run,
 # the *next* separate user turn should be free to route to faq again
@@ -29,14 +37,36 @@ _SYSTEM_MESSAGE = SystemMessage(
 _TERMINAL_TOOLS = {"create_appointment", "cancel_appointment", "reschedule_appointment"}
 
 
+def _identity_message(patient_id: str) -> SystemMessage:
+    """Told to the model only when the session already identifies the
+    patient. Without it the model has no signal either way and asks for an
+    ID anyway -- which in voice mode means reading an alphanumeric string
+    aloud, exactly what STT mangles worst.
+
+    Deliberately a *separate* message appended after the cached prompt:
+    the cached variants must stay byte-identical or the prompt cache
+    misses, so per-session content can only ever be added after them.
+    """
+    return SystemMessage(
+        content=(
+            f"This session is already identified as patient {patient_id}. "
+            f"Do not ask for a patient ID, and omit patient_id when calling "
+            f"create_appointment."
+        )
+    )
+
+
 async def booking_agent(state: ConversationState) -> dict:
     llm = get_booking_llm()
+    system = _SYSTEM_MESSAGES[state.get("modality") or "text"]
     history = state.get("messages", [])  # includes this turn's HumanMessage + any tool results
-    resp = await llm.ainvoke([_SYSTEM_MESSAGE, *history])
+    patient_id = state.get("patient_id")
+    prefix = [system, _identity_message(patient_id)] if patient_id else [system]
+    resp = await traced_llm_invoke(llm, [*prefix, *history], stream_to_client=True)
 
     update: dict = {"messages": [resp]}
     if not resp.tool_calls:
-        text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        text = message_text(resp)
         update["final_response_text"] = text
 
         last = history[-1] if history else None

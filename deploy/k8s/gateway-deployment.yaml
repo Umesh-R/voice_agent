@@ -13,6 +13,12 @@ spec:
       labels:
         app: gateway
     spec:
+      # WebSocket sessions are long-lived: on SIGTERM the gateway stops
+      # accepting new sessions (readiness flips to 503) and lets in-flight
+      # turns finish. This must exceed the longest possible turn -- a
+      # booking turn with a tool loop plus TTS -- or a rolling deploy cuts
+      # a conversation mid-sentence.
+      terminationGracePeriodSeconds: 120
       containers:
         - name: gateway
           image: voice-booking-gateway:local
@@ -33,12 +39,14 @@ spec:
             limits:
               cpu: "1"
               memory: 1Gi
+          # /readyz reports NOT ready while draining, so the load
+          # balancer stops routing new sessions here before the pod exits.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: 8000
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz

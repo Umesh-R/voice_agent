@@ -9,9 +9,28 @@ data:
   REDIS_PORT: "6379"
   REDIS_DB: "0"
   STT_SERVICE_URL: "http://stt-service:8001"
+  # "queue" routes STT through the Redis work queue that KEDA scales on
+  # (stt-scaledobject.yaml); switch back to "http" to bypass the queue.
+  STT_TRANSPORT: "queue"
+  STT_QUEUE_NAME: "stt:queue"
+  STT_QUEUE_TIMEOUT_SECONDS: "30"
+  STT_QUEUE_DEPTH_CEILING: "10"
   TTS_SERVICE_URL: "http://tts-service:8002"
   TTS_VOICE: "en-IN-NeerjaNeural"
   SEMANTIC_CACHE_SIMILARITY_THRESHOLD: "0.75"
   SEMANTIC_CACHE_TTL_SECONDS: "86400"
   TTS_CACHE_TTL_SECONDS: "604800"
+  # /ws/session transport limits
+  WS_IDLE_TIMEOUT_SECONDS: "120"
+  WS_MAX_SESSION_SECONDS: "1800"
+  WS_MAX_AUDIO_FRAMES_PER_SECOND: "40"
+  # VAD segmentation (continuous voice mode)
+  SEG_SOFT_SILENCE_MS: "400"
+  SEG_HARD_SILENCE_MS: "900"
+  SEG_PREROLL_MS: "400"
+  SEG_MAX_SEGMENT_MS: "12000"
+  SEG_MIN_SPEECH_MS: "250"
+  SEG_MIN_SPEECH_CONFIRMATION_MS: "150"
+  # Confirmation turns get a stricter floor than ordinary turns
+  CONFIRMATION_CONFIDENCE_FLOOR: "0.5"
   LOG_LEVEL: "INFO"

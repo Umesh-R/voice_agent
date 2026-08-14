@@ -1,0 +1,32 @@
+# Requires KEDA plus a Prometheus that scrapes tts-service:8002/metrics
+# (e.g. kube-prometheus-stack -- adjust serverAddress to your install).
+# Replaces the old CPU HPA (deleted): edge-tts is network-I/O bound
+# (every request is a round trip to Microsoft's Edge endpoint), so CPU is
+# meaningless -- in-flight request count is the honest load signal.
+# Unlike STT there are no model weights to load, so scale-out is cheap
+# and fast; minReplicaCount 2 is for availability, not warmup.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: tts-scaler
+  namespace: voice-booking
+spec:
+  scaleTargetRef:
+    name: tts-service
+  minReplicaCount: 2
+  maxReplicaCount: 10
+  cooldownPeriod: 120
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+        scaleDown:
+          stabilizationWindowSeconds: 300
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+        query: sum(tts_in_flight_requests)
+        # target in-flight per replica; an I/O-bound pod juggles several
+        threshold: "4"

@@ -1,0 +1,35 @@
+# Replaces the CPU HPA for the gateway (gateway-hpa.yaml deleted).
+#
+# CPU is the wrong signal for a WebSocket front end: a pod holding fifty
+# idle voice sessions burns almost no CPU but cannot absorb a burst, while
+# a pod mid-LLM-turn spikes without being anywhere near capacity. Open
+# session count is what actually bounds a pod.
+#
+# Requires KEDA plus a Prometheus scraping gateway:8000/metrics.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: gateway-scaler
+  namespace: voice-booking
+spec:
+  scaleTargetRef:
+    name: gateway
+  minReplicaCount: 2 # never one: a rolling deploy would drop every session
+  maxReplicaCount: 10
+  cooldownPeriod: 300 # sessions are long-lived; scale down slowly
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+        scaleDown:
+          # Well above the max session duration (30 min) would be ideal;
+          # 600 s is the practical compromise -- draining pods finish
+          # their sessions gracefully via terminationGracePeriodSeconds.
+          stabilizationWindowSeconds: 600
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+        query: sum(active_ws_sessions)
+        threshold: "25" # target open sessions per replica

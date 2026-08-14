@@ -41,8 +41,16 @@ class BookingClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._api_key}"}
+    def _headers(self, idempotency_key: str | None = None) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        if idempotency_key:
+            # Server-side dedup layer. The mock API honors this header;
+            # whether the real booking API does is unverified -- if it
+            # doesn't, the client-side guard's crash window (API call
+            # succeeded, result store failed) stays open. See
+            # app/services/idempotency.py.
+            headers["Idempotency-Key"] = idempotency_key
+        return headers
 
     async def list_doctors(self, specialty: str | None = None) -> list[Doctor]:
         params = {"specialty": specialty} if specialty else {}
@@ -72,26 +80,38 @@ class BookingClient:
             "slot_time": slot_time,
             "patient_id": patient_id,
             "notes": notes,
-            "idempotency_key": idempotency_key,
+            "idempotency_key": idempotency_key,  # body copy kept for contract back-compat
         }
-        resp = await self._client.post("/appointments", json=payload, headers=self._headers())
+        resp = await self._client.post(
+            "/appointments", json=payload, headers=self._headers(idempotency_key)
+        )
         self._raise_for_status(resp)
         return Appointment.model_validate(resp.json())
 
-    async def cancel_appointment(self, appointment_id: str) -> Appointment:
+    async def get_appointment(self, appointment_id: str) -> Appointment:
+        resp = await self._client.get(
+            f"/appointments/{appointment_id}", headers=self._headers()
+        )
+        self._raise_for_status(resp)
+        return Appointment.model_validate(resp.json())
+
+    async def cancel_appointment(
+        self, appointment_id: str, idempotency_key: str | None = None
+    ) -> Appointment:
         resp = await self._client.post(
-            f"/appointments/{appointment_id}/cancel", headers=self._headers()
+            f"/appointments/{appointment_id}/cancel",
+            headers=self._headers(idempotency_key),
         )
         self._raise_for_status(resp)
         return Appointment.model_validate(resp.json())
 
     async def reschedule_appointment(
-        self, appointment_id: str, new_slot_time: str
+        self, appointment_id: str, new_slot_time: str, idempotency_key: str | None = None
     ) -> Appointment:
         resp = await self._client.post(
             f"/appointments/{appointment_id}/reschedule",
             json={"new_slot_time": new_slot_time},
-            headers=self._headers(),
+            headers=self._headers(idempotency_key),
         )
         self._raise_for_status(resp)
         return Appointment.model_validate(resp.json())

@@ -85,3 +85,33 @@ async def test_reschedule_appointment(client):
     rescheduled = await client.reschedule_appointment(appt.id, "2026-08-02T14:00:00")
     assert rescheduled.status == "rescheduled"
     assert rescheduled.slot_time == "2026-08-02T14:00:00"
+
+
+async def test_list_appointments_filters_by_patient(client):
+    """The stub-only lookup that makes multi-patient testing verifiable:
+    it proves a booking landed on the right patient rather than leaving
+    you to infer it from the agent's chat text."""
+    await client.create_appointment(
+        doctor_id="doc-1",
+        slot_time="2026-08-03T09:00:00",
+        patient_id="filter-a",
+        idempotency_key="idem-filter-a",
+    )
+    await client.create_appointment(
+        doctor_id="doc-2",
+        slot_time="2026-08-03T10:00:00",
+        patient_id="filter-b",
+        idempotency_key="idem-filter-b",
+    )
+
+    transport = httpx.ASGITransport(app=mock_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://mock") as raw:
+        only_a = (await raw.get("/appointments", params={"patient_id": "filter-a"})).json()
+        unfiltered = (await raw.get("/appointments")).json()
+
+    assert [a["patient_id"] for a in only_a] == ["filter-a"]
+    assert only_a[0]["doctor_id"] == "doc-1"
+    # Unfiltered returns everything; other tests share this module-level
+    # store, so assert containment rather than an exact count.
+    ids = {a["patient_id"] for a in unfiltered}
+    assert {"filter-a", "filter-b"} <= ids

@@ -1,9 +1,32 @@
 from functools import lru_cache
+from typing import Any
 
 from langchain_anthropic import ChatAnthropic
 
 from app.agent.tools.booking_tools import BOOKING_TOOLS
 from app.config import settings
+
+
+def message_text(message: Any) -> str:
+    """Flatten an LLM message's content to plain text.
+
+    Anthropic messages carry either a plain string or a list of content
+    blocks; streamed responses are ALWAYS block lists, and tool-calling
+    turns mix text blocks with tool_use blocks. `str()` on that list
+    yields a Python repr, which is how raw `[{'text': ..., 'type':
+    'text'}]` ends up rendered to a user -- so every path that needs
+    display text must go through here.
+    """
+    content = getattr(message, "content", message)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") in (None, "text", "text_delta")
+        )
+    return str(content)
 
 
 @lru_cache

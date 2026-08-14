@@ -1,0 +1,24 @@
+{"a": "What are your business hours?", "b": "When are you open?", "duplicate": true}
+{"a": "How do I book an appointment?", "b": "How can I schedule a visit with a doctor?", "duplicate": true}
+{"a": "Can I cancel my appointment?", "b": "How do I cancel a booking?", "duplicate": true}
+{"a": "Can I cancel same day?", "b": "Can I cancel without a fee same day?", "duplicate": false}
+{"a": "Is there a cancellation fee?", "b": "Do you charge for cancelling?", "duplicate": true}
+{"a": "Is there a cancellation fee?", "b": "Is cancellation free?", "duplicate": false}
+{"a": "How early can I reschedule?", "b": "How late can I reschedule?", "duplicate": false}
+{"a": "Do you accept insurance?", "b": "Can I pay through my insurance?", "duplicate": true}
+{"a": "Do you accept insurance?", "b": "Do you accept cash?", "duplicate": false}
+{"a": "Can I get a refund?", "b": "How do refunds work?", "duplicate": true}
+{"a": "Can I reschedule within 24 hours?", "b": "Can I reschedule within 48 hours?", "duplicate": false}
+{"a": "Which doctors are available?", "b": "What specialists do you have?", "duplicate": true}
+{"a": "Do you have dermatologists?", "b": "Do you have pediatricians?", "duplicate": false}
+{"a": "Where are your clinics located?", "b": "Which areas of Bangalore are you in?", "duplicate": true}
+{"a": "How much does a consultation cost?", "b": "What do you charge for a visit?", "duplicate": true}
+{"a": "How much does a consultation cost?", "b": "Is the first consultation free?", "duplicate": false}
+{"a": "Can I book for someone else?", "b": "Can I book an appointment for my mother?", "duplicate": true}
+{"a": "Do I need a prescription first?", "b": "Can the doctor give me a prescription?", "duplicate": false}
+{"a": "How do I reschedule my appointment?", "b": "Can I move my booking to another day?", "duplicate": true}
+{"a": "Do you do video consultations?", "b": "Can I see a doctor online?", "duplicate": true}
+{"a": "Do you do video consultations?", "b": "Do I have to come to the clinic in person?", "duplicate": false}
+{"a": "What happens if I miss my appointment?", "b": "Is there a penalty for not showing up?", "duplicate": true}
+{"a": "Can I book on weekends?", "b": "Are you open on Sunday?", "duplicate": true}
+{"a": "Can I book on weekends?", "b": "Can I book for tomorrow?", "duplicate": false}

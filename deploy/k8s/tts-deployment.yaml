@@ -4,7 +4,7 @@ metadata:
   name: tts-service
   namespace: voice-booking
 spec:
-  replicas: 1
+  replicas: 2 # KEDA (tts-scaledobject.yaml) takes over from here
   selector:
     matchLabels:
       app: tts-service

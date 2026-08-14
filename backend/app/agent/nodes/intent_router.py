@@ -32,6 +32,7 @@ from app.agent.prompts.system_prompt import (
     INTENT_ROUTER_SYSTEM_PROMPT,
 )
 from app.agent.state import ConversationState
+from app.observability import observe_funnel_stage, traced_llm_invoke, traced_node
 
 # NOTE: this node is the single place the current turn's user utterance is
 # appended to `messages` -- downstream nodes (faq_answer, booking_agent) only
@@ -103,8 +104,8 @@ async def _classify(system_prompt: str, utterance: str) -> str:
     from app.agent.llm import get_llm
 
     llm = get_llm()
-    resp = await llm.ainvoke(
-        [SystemMessage(content=system_prompt), HumanMessage(content=utterance)]
+    resp = await traced_llm_invoke(
+        llm, [SystemMessage(content=system_prompt), HumanMessage(content=utterance)]
     )
     return resp.content.strip().lower()
 
@@ -187,6 +188,7 @@ async def _route_mid_booking(utterance: str, ctx: dict, update: dict) -> dict:
     }
 
 
+@traced_node("route")
 async def intent_router(state: ConversationState) -> dict:
     utterance = state["user_utterance"]
     ctx = state.get("booking_context") or {}
@@ -198,6 +200,11 @@ async def intent_router(state: ConversationState) -> dict:
         "response_suffix": None,
     }
 
+    if state.get("pending_action") or ctx.get("awaiting_confirmation"):
+        # A terminal action awaits the user's answer: resolved structurally
+        # by confirmation_resolve, never by an LLM. Takes precedence over
+        # every other mid-booking flow.
+        return {**update, "route": "confirm"}
     if ctx.get("awaiting_exit_confirmation"):
         return await _resolve_exit_confirmation(utterance, ctx, update)
     if ctx.get("paused"):
@@ -206,8 +213,25 @@ async def intent_router(state: ConversationState) -> dict:
         return await _route_mid_booking(utterance, ctx, update)
 
     route = _keyword_route(utterance)
-    if route is not None:
-        return {**update, "route": route}
+    streak = 0
+    if route is None:
+        try:
+            label = await _classify(INTENT_ROUTER_SYSTEM_PROMPT, utterance)
+        except Exception:
+            label = ""
+        if "booking" in label:
+            route = "booking"
+        elif "faq" in label:
+            route = "faq"
+        else:
+            # Classifier failed to produce a known label (or errored).
+            # Answer on the faq branch anyway, but count the failure --
+            # two in a row trips the handoff trigger at the turn gate.
+            route = "faq"
+            streak = state.get("router_unclassified_streak", 0) + 1
 
-    label = await _classify(INTENT_ROUTER_SYSTEM_PROMPT, utterance)
-    return {**update, "route": "booking" if "booking" in label else "faq"}
+    if route == "booking":
+        # ctx is empty on this path, so this is a fresh booking intent,
+        # not a continuation turn of an in-progress booking.
+        observe_funnel_stage("intent_detected")
+    return {**update, "route": route, "router_unclassified_streak": streak}

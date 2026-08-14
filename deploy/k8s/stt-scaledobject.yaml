@@ -1,0 +1,36 @@
+# Requires KEDA (https://keda.sh) installed in the cluster. Replaces the
+# old CPU HPA (deleted): whisper pins a core at concurrency 1, so CPU
+# utilization says nothing about backlog -- the Redis work-queue length is
+# the real signal (gateway pushes job ids to stt:queue; see
+# backend/app/audio/stt_client.py and stt-service/main.py).
+#
+# Gateway must run with STT_TRANSPORT=queue (configmap) for this list to
+# carry traffic; in HTTP mode the list is always empty and this scaler
+# will happily sit at minReplicaCount.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: stt-scaler
+  namespace: voice-booking
+spec:
+  scaleTargetRef:
+    name: stt-service
+  # Never 0, and not 1: cold start means loading model weights (tens of
+  # seconds) -- that's an abandoned call, and a single pod means the
+  # first burst always queues behind one core.
+  minReplicaCount: 2
+  maxReplicaCount: 20
+  cooldownPeriod: 120
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0 # voice traffic is bursty; react now
+        scaleDown:
+          stabilizationWindowSeconds: 300 # thrashing costs more than idle replicas
+  triggers:
+    - type: redis
+      metadata:
+        address: redis.voice-booking.svc.cluster.local:6379
+        listName: stt:queue
+        listLength: "3"

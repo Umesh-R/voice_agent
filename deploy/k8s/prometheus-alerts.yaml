@@ -1,0 +1,55 @@
+# Latency alert rules for the voice gateway. Alerts fire on p95, not mean:
+# voice latency is long-tailed (LLM tool loops, cold TTS synthesis) and the
+# mean hides exactly the turns users abandon on.
+#
+# Requires the PrometheusRule CRD from kube-prometheus-stack (or any
+# Prometheus Operator install) and a scrape of the gateway's /metrics.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: voice-gateway-latency
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: voice-gateway.latency
+      rules:
+        - alert: VoiceTurnP95LatencyHigh
+          expr: |
+            histogram_quantile(0.95,
+              sum(rate(turn_latency_seconds_bucket{stage="total"}[5m])) by (le)
+            ) > 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p95 end-to-end voice turn latency above 3s"
+            description: >-
+              95th-percentile total turn latency has been above 3 seconds for
+              5 minutes. Check the per-stage panels (stt / llm / tool / tts)
+              to localize the regression.
+        - alert: VoiceStageP95LatencyHigh
+          expr: |
+            histogram_quantile(0.95,
+              sum(rate(turn_latency_seconds_bucket{stage!="total"}[5m])) by (le, stage)
+            ) > 2
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p95 latency above 2s in stage {{ $labels.stage }}"
+            description: >-
+              A single pipeline stage is contributing more than 2 seconds at
+              p95. stt -> check STT pod backlog/scaling; llm -> check
+              Anthropic latency and prompt-cache hit rate; tts -> check
+              edge-tts egress; tool -> check the booking API.
+        - alert: VoiceToolErrorsSpiking
+          expr: sum(rate(tool_error_total[5m])) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Booking tool errors above 0.1/s"
+            description: >-
+              Booking tools are failing repeatedly ({{ $value | printf "%.2f" }}/s).
+              Break down by tool and error_class on the tool_error_total counter.

@@ -3,7 +3,14 @@ FROM python:3.11-slim
 WORKDIR /app
 
 COPY pyproject.toml .
-RUN pip install --no-cache-dir .
+# The `voice` extra (silero-vad + torch) is required for continuous
+# open-mic mode; without it the gateway answers every audio frame with
+# "voice unavailable, please type instead". Pinned to the CPU wheel index
+# so pip doesn't drag in the CUDA/nvidia packages -- this pod never sees a
+# GPU, and the default index would add gigabytes for nothing.
+RUN pip install --no-cache-dir \
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    ".[voice]"
 
 COPY app ./app
 

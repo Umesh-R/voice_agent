@@ -4,7 +4,7 @@ metadata:
   name: stt-service
   namespace: voice-booking
 spec:
-  replicas: 1
+  replicas: 2 # KEDA (stt-scaledobject.yaml) takes over from here; never below 2
   selector:
     matchLabels:
       app: stt-service
@@ -19,19 +19,37 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8001
+          env:
+            # Queue-worker transport: consume stt:queue, reply via Redis.
+            # The gateway must run with STT_TRANSPORT=queue (app-config).
+            - name: REDIS_URL
+              value: "redis://redis:6379/0"
+            - name: STT_QUEUE
+              value: "stt:queue"
+            # Pin BLAS/ctranslate2 threading to the CPU allocation so
+            # replicas don't oversubscribe cores and produce
+            # nondeterministic latency.
+            - name: OMP_NUM_THREADS
+              value: "1"
+          # requests == limits (Guaranteed QoS): whisper pins its core, and
+          # any contention with neighbours shows up directly as tail latency.
           resources:
             requests:
-              cpu: 500m
-              memory: 512Mi
-            limits:
-              cpu: "1.5"
+              cpu: "1"
               memory: 1.5Gi
+            limits:
+              cpu: "1"
+              memory: 1.5Gi
+          # /readyz stays 503 until the model is loaded AND a dummy
+          # inference has run -- k8s must not route to a pod that would
+          # spend its first real request on warmup.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: 8001
-            initialDelaySeconds: 15 # model load on startup
-            periodSeconds: 10
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 12 # allow ~60s for model load + warmup
           livenessProbe:
             httpGet:
               path: /healthz

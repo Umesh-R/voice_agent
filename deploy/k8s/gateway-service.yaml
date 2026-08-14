@@ -4,6 +4,14 @@ metadata:
   name: gateway
   namespace: voice-booking
 spec:
+  # A WebSocket session is inherently sticky -- the conversation lives in
+  # Redis, but the open socket lives on one pod. Client-IP affinity keeps
+  # reconnects landing on a warm pod; correctness does not depend on it
+  # (the checkpointer rehydrates anywhere), only continuity does.
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 1800
   selector:
     app: gateway
   ports:

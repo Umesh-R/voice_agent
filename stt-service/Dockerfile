@@ -8,7 +8,10 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py .
+# quality.py is imported by main.py (hallucination guard) -- it must ship
+# with it or the service dies at import. Tests and the benchmark harness
+# deliberately stay out of the image.
+COPY main.py quality.py ./
 
 # Bake the model into the image at build time so pod startup doesn't
 # depend on network access to Hugging Face -- keeps this a budget,

@@ -9,8 +9,20 @@ metadata:
   name: voice-booking
   namespace: voice-booking
   annotations:
+    # WebSocket upgrade + long-lived session timeouts. proxy-read-timeout
+    # must exceed the max session duration (WS_MAX_SESSION_SECONDS, 30
+    # min) or the proxy severs conversations the app considers healthy.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    # A socket cannot move between pods mid-session; pin by cookie so a
+    # reconnect lands on the pod that already has warm state.
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/affinity-mode: "persistent"
+    nginx.ingress.kubernetes.io/session-cookie-name: "voice-booking-affinity"
+    nginx.ingress.kubernetes.io/session-cookie-max-age: "1800"
+    # Audio frames are small and frequent; don't let the proxy coalesce.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
 spec:
   ingressClassName: nginx
   rules:
