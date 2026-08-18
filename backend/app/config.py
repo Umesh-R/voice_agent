@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     booking_business_hour_start: int = 9
     booking_business_hour_end: int = 18
     booking_open_weekdays: str = "0,1,2,3,4"
+    # How far ahead bookings are accepted. Doubles as the guard against a
+    # model-invented year: with a window this short, a date that is off by
+    # a year fails in either direction. It also bounds what a bare day of
+    # month ("the 5th") can mean -- see _rewrite_bare_day in slot_parser.
+    booking_max_horizon_days: int = 30
 
     # Explicit confirmation (Phase 5): unclear answers re-prompt until this
     # many failed attempts, then the proposal is abandoned unchanged.
@@ -126,6 +131,23 @@ class Settings(BaseSettings):
     confirmation_confidence_floor: float = 0.5
     audit_log_max_entries: int = 5000
     audit_log_ttl_seconds: int = 7776000  # 90 days
+
+    # Conversation trace store -- one record per turn, feeding the
+    # read-only trace viewer (app/trace_viewer, port 8004). Records carry
+    # transcripts and the agent's replies: the same data already in the
+    # turn_trace log line, but a new surface, so keep the viewer
+    # cluster-local like /internal/*.
+    #
+    # Sizing: a record with nodes and state deltas runs ~2-6 KB, so the
+    # defaults below cap the store around 200 x 100 x 4 KB ~= 80 MB. The
+    # node deltas dominate that, which is why state_delta.py truncates
+    # strings at 200 chars and turn_context caps the node list at 64.
+    # Re-do the arithmetic before raising trace_max_sessions.
+    trace_store_enabled: bool = True
+    trace_ttl_seconds: int = 604800  # 7 days, slid forward on each write
+    trace_max_turns_per_session: int = 100
+    trace_max_sessions: int = 200
+    trace_viewer_poll_seconds: int = 5
 
     # Observability
     otel_exporter: str = "none"  # "none" | "console" | "otlp"

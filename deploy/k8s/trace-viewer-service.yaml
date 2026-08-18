@@ -1,0 +1,16 @@
+# NodePort 30804, following the 30080 (frontend) / 30800 (gateway)
+# convention. Not routed through the ingress -- see the note in
+# trace-viewer-deployment.yaml.
+apiVersion: v1
+kind: Service
+metadata:
+  name: trace-viewer
+  namespace: voice-booking
+spec:
+  type: NodePort
+  selector:
+    app: trace-viewer
+  ports:
+    - port: 8004
+      targetPort: 8004
+      nodePort: 30804

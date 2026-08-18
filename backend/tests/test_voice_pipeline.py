@@ -89,6 +89,26 @@ class FakeGraph:
         self.values.update(update)
 
 
+class FakeRecorder:
+    """Stands in for TurnTraceRecorder: records instead of touching Redis."""
+
+    def __init__(self) -> None:
+        self.persisted: list[tuple] = []
+        self.amended: list[tuple] = []
+        self._next = 0
+
+    async def next_turn_idx(self) -> int:
+        idx = self._next
+        self._next += 1
+        return idx
+
+    async def persist(self, collector, trace, voice=None) -> None:
+        self.persisted.append((collector, trace, voice))
+
+    async def amend(self, turn_idx, patch) -> None:
+        self.amended.append((turn_idx, patch))
+
+
 def build_pipeline(
     *,
     stt: FakeSTT,
@@ -96,6 +116,7 @@ def build_pipeline(
     turn_result: dict | None = None,
     stream_text: str | None = None,
     tts: FakeTTS | None = None,
+    recorder=None,
 ):
     ws = FakeWebSocket()
     session = FakeSession()
@@ -127,6 +148,7 @@ def build_pipeline(
         patient_id="pat-1",
         user_timezone=None,
         run_turn=run_turn,
+        recorder=recorder,
     )
     return pipeline, ws, session, graph, tts, calls
 
@@ -513,3 +535,132 @@ async def test_speech_after_playback_completed_is_a_new_turn_not_a_barge_in():
     assert TRUNCATION_MARK not in "".join(
         m.content for u in graph.updates for m in u.get("messages", [])
     )
+
+
+# ---------------------------------------------------------- turn traces
+
+
+async def test_continuous_voice_turn_produces_one_trace():
+    """The gap this closed: the primary voice path emitted no TurnTrace
+    at all -- only the separate `turn_metrics` log line."""
+    stt = FakeSTT([_result("what are your hours"), _result("what are your hours")])
+    recorder = FakeRecorder()
+    pipeline, _, _, _, _, _ = build_pipeline(
+        stt=stt,
+        graph=FakeGraph(),
+        turn_result={"final_response_text": "Nine to five.", "route": "faq"},
+        recorder=recorder,
+    )
+
+    await feed(pipeline, [FRAME] * _ms(400))
+    await feed(pipeline, [SILENT] * _ms(950))
+
+    assert len(recorder.persisted) == 1
+    collector, trace, voice = recorder.persisted[0]
+    assert trace.session_id == "th-voice"
+    assert trace.turn_idx == 0
+    assert collector.modality == "voice"
+    assert collector.stt_text == "what are your hours"
+    assert collector.stt_confidence == 0.9
+    assert trace.stt_ms >= 0
+    # the VAD/TTFA numbers ride along as an extra
+    assert voice["endpoint_reason"]
+    assert voice["audio_duration_ms"] > 0
+
+
+async def test_turn_idx_advances_across_turns():
+    stt = FakeSTT([_result("one")] * 6)
+    recorder = FakeRecorder()
+    pipeline, _, _, _, _, _ = build_pipeline(
+        stt=stt, graph=FakeGraph(), recorder=recorder
+    )
+
+    for _ in range(2):
+        await feed(pipeline, [FRAME] * _ms(400))
+        await feed(pipeline, [SILENT] * _ms(950))
+
+    assert [t.turn_idx for _, t, _ in recorder.persisted] == [0, 1]
+
+
+async def test_tts_time_lands_on_the_trace():
+    stt = FakeSTT([_result("hi"), _result("hi")])
+    recorder = FakeRecorder()
+    pipeline, _, _, _, _, _ = build_pipeline(
+        stt=stt,
+        graph=FakeGraph(),
+        turn_result={"final_response_text": "Hello there."},
+        recorder=recorder,
+    )
+
+    await feed(pipeline, [FRAME] * _ms(400))
+    await feed(pipeline, [SILENT] * _ms(950))
+
+    _, trace, _ = recorder.persisted[0]
+    assert trace.tts_ms > 0, "streamed sentence TTS must accumulate onto the turn"
+
+
+async def test_rejected_hallucination_still_produces_a_trace():
+    """The guard firing and the agent never running is exactly what an
+    operator opens the viewer to see."""
+    stt = FakeSTT([_result("Thank you.", quality="hallucination")] * 3)
+    recorder = FakeRecorder()
+    pipeline, _, _, _, _, calls = build_pipeline(
+        stt=stt, graph=FakeGraph(), recorder=recorder
+    )
+
+    await feed(pipeline, [FRAME] * _ms(400))
+    await feed(pipeline, [SILENT] * _ms(950))
+
+    assert calls == [], "rejected audio must not wake the agent"
+    assert len(recorder.persisted) == 1
+    collector, trace, _ = recorder.persisted[0]
+    assert trace.outcome == "clarify"
+    assert collector.extras["reject_reason"] == "hallucination"
+
+
+async def test_stt_failure_produces_a_fallback_trace():
+    class BrokenSTT(FakeSTT):
+        async def transcribe(self, *args, **kwargs):
+            raise RuntimeError("stt down")
+
+    recorder = FakeRecorder()
+    pipeline, _, _, _, _, _ = build_pipeline(
+        stt=BrokenSTT([_result("x")]), graph=FakeGraph(), recorder=recorder
+    )
+
+    await feed(pipeline, [FRAME] * _ms(400))
+    await feed(pipeline, [SILENT] * _ms(950))
+
+    _, trace, _ = recorder.persisted[0]
+    assert trace.outcome == "fallback"
+
+
+async def test_barge_in_amends_the_already_written_turn():
+    """Generation finishes well before playback, so the barged-into turn
+    is normally already retired and its record already stored -- the flag
+    has to arrive as an amend, not a collector mutation."""
+    stt = FakeSTT([_result("hi"), _result("hi"), _result("stop"), _result("stop")])
+    full = "Here are the available slots."
+    graph = FakeGraph({"messages": [AIMessage(content=full, id="ai-1")]})
+    recorder = FakeRecorder()
+    pipeline, _, session, _, _, _ = build_pipeline(
+        stt=stt,
+        graph=graph,
+        stream_text=full,
+        turn_result={"final_response_text": full},
+        recorder=recorder,
+    )
+
+    await feed(pipeline, [FRAME] * _ms(400))
+    await feed(pipeline, [SILENT] * _ms(950))
+
+    turn_id = pipeline.speaking_turn.turn_id
+    session.playback[turn_id] = {"chars_played": 10}
+    await feed(pipeline, [FRAME] * _ms(400))  # user speaks over the playback
+
+    assert len(recorder.amended) == 1
+    turn_idx, patch = recorder.amended[0]
+    assert turn_idx == 0
+    assert patch["barge_in"] is True
+    assert patch["chars_heard"] == 10
+    assert patch["chars_generated"] == len(full)

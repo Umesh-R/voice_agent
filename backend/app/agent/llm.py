@@ -41,6 +41,24 @@ def get_llm() -> ChatAnthropic:
 
 
 @lru_cache
+def get_classifier_llm() -> ChatAnthropic:
+    """Client for the one-word label calls (intent routing, booking
+    interrupt, exit confirmation).
+
+    Kept separate from get_llm() so routing settings and answer-generation
+    settings can't drift into each other: a classifier wants temperature 0
+    for a stable label, and the 1024-token ceiling that a real answer needs
+    is pure headroom for a single word.
+    """
+    return ChatAnthropic(
+        model=settings.llm_model,
+        api_key=settings.anthropic_api_key,
+        max_tokens=8,
+        temperature=0,
+    )
+
+
+@lru_cache
 def get_booking_llm():
     """Claude Haiku 4.5 with booking tools bound, used by booking_agent."""
     return get_llm().bind_tools(BOOKING_TOOLS)

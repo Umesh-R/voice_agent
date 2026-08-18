@@ -40,6 +40,7 @@ def list_doctors(specialty: str | None = None):
 
 @app.get("/doctors/{doctor_id}/availability")
 def get_availability(doctor_id: str, date: str):
+    _count("availability")
     if not any(d["id"] == doctor_id for d in _DOCTORS):
         raise HTTPException(404, "doctor not found")
     slots = []

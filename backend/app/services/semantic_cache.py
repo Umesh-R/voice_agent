@@ -38,6 +38,7 @@ Correctness controls (Phase 7):
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -72,6 +73,19 @@ def _get_embedder():
 def _embed(text: str) -> np.ndarray:
     (vec,) = list(_get_embedder().embed([text]))
     return np.asarray(vec, dtype=np.float32)
+
+
+async def _embed_async(text: str) -> np.ndarray:
+    """ONNX inference is blocking, CPU-bound work. The gateway runs a
+    single uvicorn worker, so running it inline would stall every other
+    session's audio frames for the duration -- not just this turn."""
+    from app.observability import record_embed
+
+    start = time.perf_counter()
+    try:
+        return await asyncio.to_thread(_embed, text)
+    finally:
+        record_embed((time.perf_counter() - start) * 1000)
 
 
 def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -128,13 +142,19 @@ class SemanticCache:
         self._entry_prefix = f"{prefix}:entry:"
 
     async def lookup(self, question: str) -> str | None:
-        query_vec = _embed(normalize_question(question))
+        query_vec = await _embed_async(normalize_question(question))
         entry_ids = await self._redis.smembers(self._index_key)
 
         best_score = -1.0
         best_entry: dict | None = None
-        for entry_id in entry_ids:
-            raw = await self._redis.get(self._entry_prefix + entry_id.decode())
+        # One MGET rather than a GET per id: the index set carries no TTL
+        # of its own, so it accumulates ids whose entries have expired, and
+        # a per-id round trip made the lookup cost scale with the *dead*
+        # population as much as the live one. Expired ids come back None
+        # and are skipped exactly as before.
+        keys = [self._entry_prefix + entry_id.decode() for entry_id in entry_ids]
+        raws = await self._redis.mget(keys) if keys else []
+        for raw in raws:
             if raw is None:
                 continue
             entry = json.loads(raw)
@@ -165,7 +185,7 @@ class SemanticCache:
 
     async def store(self, question: str, answer: str) -> None:
         entry_id = str(uuid.uuid4())
-        vec = _embed(normalize_question(question))
+        vec = await _embed_async(normalize_question(question))
         entry = {
             "question": question,
             "answer": answer,

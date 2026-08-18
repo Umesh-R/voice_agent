@@ -46,6 +46,22 @@ services:
       - tts-service
       - mock-booking-api
 
+  # Read-only conversation trace viewer. Same image as the gateway, just
+  # a different uvicorn entrypoint -- no second image to build. It reads
+  # Redis directly and never touches the gateway, which is the point:
+  # browser polling stays off the latency-critical process.
+  trace-viewer:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.gateway
+    command: ["uvicorn", "app.trace_viewer.main:app", "--host", "0.0.0.0", "--port", "8004"]
+    ports:
+      - "8004:8004"
+    environment:
+      - REDIS_HOST=redis
+    depends_on:
+      - redis
+
   frontend:
     image: nginx:alpine
     ports:

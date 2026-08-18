@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from fakeredis import FakeAsyncRedis
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
 
 from app.agent.graph import build_graph
@@ -303,8 +303,13 @@ async def test_reconnect_rehydrates_history_from_checkpointer(env, monkeypatch):
     second = ScriptedWebSocket([_text({"type": "text_input", "text": "doctor rao please", "turn_id": "b"})])
     await handle_session(second, "th-reconnect")
 
-    # the second session's LLM call sees the full first-session exchange
-    history = [m.content for m in llm.calls[1][1:]]
+    # the second session's LLM call sees the full first-session exchange.
+    # Drop every leading SystemMessage rather than a fixed count -- the
+    # prefix is the cached prompt plus per-turn context (today's date, and
+    # patient identity when the session has one), and how many of those
+    # there are is not what this test is about.
+    sent = llm.calls[1]
+    history = [m.content for m in sent if not isinstance(m, SystemMessage)]
     assert history == ["book an appointment", "Which doctor?", "doctor rao please"]
 
 

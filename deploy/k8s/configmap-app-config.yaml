@@ -33,4 +33,12 @@ data:
   SEG_MIN_SPEECH_CONFIRMATION_MS: "150"
   # Confirmation turns get a stricter floor than ordinary turns
   CONFIRMATION_CONFIDENCE_FLOOR: "0.5"
+  # Conversation trace store. Read by both the gateway (which writes the
+  # records) and trace-viewer (which reads them), so they must agree --
+  # keep these here rather than on either deployment.
+  TRACE_STORE_ENABLED: "true"
+  TRACE_TTL_SECONDS: "604800"
+  TRACE_MAX_TURNS_PER_SESSION: "100"
+  TRACE_MAX_SESSIONS: "200"
+  TRACE_VIEWER_POLL_SECONDS: "5"
   LOG_LEVEL: "INFO"

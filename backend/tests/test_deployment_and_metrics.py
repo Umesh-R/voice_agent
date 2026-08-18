@@ -107,6 +107,7 @@ def test_metric_names_exposed_for_dashboards():
     names = {m.name for m in REGISTRY.collect()}
     for expected in (
         "time_to_first_audio_seconds",
+        "time_to_first_token_seconds",
         "endpoint_decision",
         "stt_hallucination_reject",
         "barge_in",

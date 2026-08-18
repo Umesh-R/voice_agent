@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Conversation Traces</title>
+<!--
+  One self-contained file, unlike frontend/ which splits index.html +
+  src/*.js + styles.css. That is a deliberate difference, not an
+  oversight: this page ships inside the Python package (so
+  Dockerfile.gateway's `COPY app ./app` picks it up) rather than into the
+  nginx tree, and a single file keeps that packaging trivial.
+-->
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --fg: #111827;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --panel: #f9fafb;
+  --accent: #2563eb;
+  /* Latency stages. Adjacent-hue categorical ramp; `other` is a neutral
+     on purpose -- unattributed time is not a stage. */
+  --s-stt: #2a78d6;
+  --s-embed: #b8431a;
+  --s-cache: #eb6834;
+  --s-llm: #1baf7a;
+  --s-tool: #eda100;
+  --s-tts: #e87ba4;
+  --s-other: #b8b5ae;
+  --ok: #1baf7a;
+  --warn: #eda100;
+  --bad: #dc2626;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f19;
+    --fg: #e5e7eb;
+    --muted: #9ca3af;
+    --line: #1f2937;
+    --panel: #111827;
+    --s-stt: #3987e5;
+    --s-embed: #d95926;
+    --s-cache: #f07a4a;
+    --s-llm: #199e70;
+    --s-tool: #c98500;
+    --s-tts: #d55181;
+    --s-other: #6b6862;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 14px;
+}
+.wrap { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
+header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+h1 { font-size: 1.15rem; margin: 0; }
+h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; }
+.num { font-variant-numeric: tabular-nums; }
+
+.controls {
+  display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;
+  margin: 1rem 0; padding: 0.6rem; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+input[type="search"], select, button {
+  font: inherit; padding: 0.3rem 0.5rem; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+}
+button { cursor: pointer; }
+button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+label { display: flex; align-items: center; gap: 0.3rem; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
+tbody tr.clickable { cursor: pointer; }
+tbody tr.clickable:hover { background: var(--panel); }
+
+.badge {
+  display: inline-block; padding: 0.05rem 0.4rem; border-radius: 4px;
+  font-size: 0.75rem; border: 1px solid var(--line); background: var(--panel);
+  white-space: nowrap;
+}
+.badge.ok { border-color: var(--ok); color: var(--ok); }
+.badge.warn { border-color: var(--warn); color: var(--warn); }
+.badge.bad { border-color: var(--bad); color: var(--bad); }
+
+.legend { display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 0.5rem 0; font-size: 0.78rem; }
+.legend span { display: flex; align-items: center; gap: 0.25rem; }
+.swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.bar { position: relative; height: 12px; background: var(--panel); border-radius: 4px; overflow: hidden; display: flex; }
+.bar > i { display: block; height: 100%; }
+.bar .mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--fg); opacity: 0.75; }
+.bar .mark.ttfa { background: var(--s-tts); }
+
+.turn { border: 1px solid var(--line); border-radius: 8px; margin: 0.6rem 0; overflow: hidden; }
+.turn > summary { padding: 0.6rem 0.75rem; cursor: pointer; display: grid; gap: 0.4rem; }
+.turn[open] > summary { border-bottom: 1px solid var(--line); background: var(--panel); }
+.turn-head { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.turn-body { padding: 0.75rem; display: grid; gap: 1rem; }
+.utterance { display: grid; gap: 0.25rem; }
+.utterance b { font-weight: 600; }
+
+.timeline { display: grid; gap: 3px; }
+.tl-row { display: grid; grid-template-columns: 11rem 1fr 4.5rem; gap: 0.5rem; align-items: center; }
+.tl-track { position: relative; height: 14px; background: var(--panel); border-radius: 3px; }
+.tl-track > i { position: absolute; top: 0; bottom: 0; background: var(--s-stt); border-radius: 3px; min-width: 2px; }
+.chips { display: flex; gap: 0.25rem; flex-wrap: wrap; margin: 0.15rem 0 0.35rem 11.5rem; }
+.chip { font-size: 0.72rem; padding: 0.05rem 0.35rem; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); }
+
+pre { background: var(--panel); padding: 0.6rem; border-radius: 6px; overflow-x: auto; font-size: 0.78rem; margin: 0; }
+.scroll { overflow-x: auto; }
+.empty { padding: 2rem; text-align: center; color: var(--muted); }
+.kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.3rem 1rem; }
+.kv div span { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><a href="#/">Conversation Traces</a></h1>
+    <span id="crumb" class="muted"></span>
+    <span style="flex:1"></span>
+    <span id="stamp" class="muted"></span>
+  </header>
+  <div id="view"></div>
+</div>
+
+<script>
+const STAGES = [
+  ["stt", "stt_ms", "--s-stt"],
+  ["cache", "cache_lookup_ms", "--s-cache"],
+  ["llm", "llm_ms", "--s-llm"],
+  ["tool", "tool_total_ms", "--s-tool"],
+  ["tts", "tts_ms", "--s-tts"],
+  ["other", "other_ms", "--s-other"],
+];
+
+let CONF = { poll_seconds: 5 };
+let timer = null;
+let paused = false;
+let lastPayload = "";
+const openTurns = new Set();
+
+const el = (id) => document.getElementById(id);
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const ms = (v) => (v == null ? "—" : Math.round(v).toLocaleString() + " ms");
+
+function ago(ts) {
+  if (!ts) return "—";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return Math.round(s) + "s ago";
+  if (s < 3600) return Math.round(s / 60) + "m ago";
+  if (s < 86400) return Math.round(s / 3600) + "h ago";
+  return Math.round(s / 86400) + "d ago";
+}
+
+function outcomeClass(outcome) {
+  if (outcome === "tool_error") return "bad";
+  if (outcome === "fallback" || outcome === "clarify") return "warn";
+  return "ok";
+}
+
+// tool_ms is a per-tool map; sum it. `other` is whatever the named
+// stages don't account for -- gateway and graph overhead. It is never
+// omitted: a bar that doesn't sum to total_ms is a lie.
+function stageValues(t) {
+  const toolTotal = Object.values(t.tool_ms || {}).reduce((a, b) => a + b, 0);
+  const named = (t.stt_ms || 0) + (t.cache_lookup_ms || 0) + (t.llm_ms || 0) + toolTotal + (t.tts_ms || 0);
+  return {
+    stt_ms: t.stt_ms || 0,
+    cache_lookup_ms: t.cache_lookup_ms || 0,
+    llm_ms: t.llm_ms || 0,
+    tool_total_ms: toolTotal,
+    tts_ms: t.tts_ms || 0,
+    other_ms: Math.max(0, (t.total_ms || 0) - named),
+  };
+}
+
+// embed_ms is *nested inside* cache_lookup_ms ("whole semantic lookup,
+// embed included"), so it is drawn as a darker sub-step of the cache
+// segment rather than as a sixth peer -- as a peer it would double-count.
+function barHTML(turn, scaleMs) {
+  const v = stageValues(turn);
+  const pct = (x) => (scaleMs > 0 ? (x / scaleMs) * 100 : 0);
+  let html = "";
+  for (const [name, key, cssVar] of STAGES) {
+    const value = v[key];
+    if (value <= 0) continue;
+    if (name === "cache" && turn.embed_ms > 0) {
+      const embed = Math.min(turn.embed_ms, value);
+      html += `<i style="width:${pct(embed)}%;background:var(--s-embed)" title="embed ${ms(embed)}"></i>`;
+      html += `<i style="width:${pct(value - embed)}%;background:var(${cssVar})" title="cache lookup ${ms(value - embed)}"></i>`;
+      continue;
+    }
+    html += `<i style="width:${pct(value)}%;background:var(${cssVar})" title="${name} ${ms(value)}"></i>`;
+  }
+  let marks = "";
+  if (turn.first_token_ms != null)
+    marks += `<span class="mark" style="left:${pct(turn.first_token_ms)}%" title="first token ${ms(turn.first_token_ms)}"></span>`;
+  const ttfa = turn.voice && turn.voice.time_to_first_audio_ms;
+  if (ttfa != null)
+    marks += `<span class="mark ttfa" style="left:${pct(ttfa)}%" title="first audio ${ms(ttfa)}"></span>`;
+  return `<div class="bar">${html}${marks}</div>`;
+}
+
+function legendHTML() {
+  const items = [["stt", "--s-stt"], ["embed", "--s-embed"], ["cache lookup", "--s-cache"],
+                 ["llm", "--s-llm"], ["tool", "--s-tool"], ["tts", "--s-tts"], ["other", "--s-other"]];
+  return `<div class="legend">${items
+    .map(([n, c]) => `<span><i class="swatch" style="background:var(${c})"></i>${n}</span>`)
+    .join("")}<span><i class="swatch" style="background:var(--fg)"></i>first token</span></div>`;
+}
+
+// ---------------------------------------------------------------- list
+
+async function renderList() {
+  const res = await fetch("api/conversations?limit=100");
+  const data = await res.json();
+  const body = JSON.stringify(data);
+  if (body === lastPayload) return;
+  lastPayload = body;
+
+  const rows = data.conversations
+    .map((c) => {
+      const totals = c.totals_ms || [];
+      const worst = totals.length ? Math.max(...totals) : 0;
+      const errs = c.error_turns || 0;
+      return `<tr class="clickable" data-id="${esc(c.session_id)}">
+        <td class="mono">${esc((c.session_id || "").slice(0, 8))}…</td>
+        <td class="muted" title="${new Date((c.last_seen || 0) * 1000).toLocaleString()}">${ago(c.last_seen)}</td>
+        <td class="num">${c.turn_count || 0}</td>
+        <td>${(c.modalities || []).map((m) => `<span class="badge">${esc(m)}</span>`).join(" ")}</td>
+        <td>${Object.entries(c.routes || {}).map(([r, n]) => `<span class="badge">${esc(r)} ${n}</span>`).join(" ")}</td>
+        <td>${errs ? `<span class="badge bad">${errs} error</span>` : `<span class="badge ok">ok</span>`}</td>
+        <td>${esc(c.preview || "")}</td>
+        <td class="num">${worst ? ms(worst) : "—"}</td>
+      </tr>`;
+    })
+    .join("");
+
+  el("crumb").textContent = "";
+  el("view").innerHTML = `
+    <div class="controls">
+      <input type="search" id="filter" placeholder="filter by id or utterance…" />
+      <label><input type="checkbox" id="errsOnly" /> errors only</label>
+      <span style="flex:1"></span>
+      <button id="pause">${paused ? "Resume" : "Pause"}</button>
+    </div>
+    ${data.conversations.length === 0
+      ? `<p class="empty">No traces yet. Have a conversation at the frontend, then come back.</p>`
+      : `<div class="scroll"><table>
+          <thead><tr><th>Session</th><th>Last seen</th><th>Turns</th><th>Modality</th>
+          <th>Routes</th><th>Status</th><th>First utterance</th><th>Worst turn</th></tr></thead>
+          <tbody id="rows">${rows}</tbody></table></div>`}`;
+
+  wireCommon();
+  const rowsEl = el("rows");
+  if (rowsEl) {
+    rowsEl.querySelectorAll("tr").forEach((tr) => {
+      tr.onclick = () => (location.hash = "#/s/" + tr.dataset.id);
+    });
+  }
+  const apply = () => {
+    const q = (el("filter").value || "").toLowerCase();
+    const errsOnly = el("errsOnly").checked;
+    rowsEl.querySelectorAll("tr").forEach((tr) => {
+      const hasErr = !!tr.querySelector(".badge.bad");
+      const matches = tr.textContent.toLowerCase().includes(q);
+      tr.style.display = matches && (!errsOnly || hasErr) ? "" : "none";
+    });
+  };
+  if (rowsEl) {
+    el("filter").oninput = apply;
+    el("errsOnly").onchange = apply;
+  }
+}
+
+// -------------------------------------------------------------- detail
+
+function llmTable(turn) {
+  const calls = turn.llm_calls || [];
+  if (!calls.length)
+    return `<p class="muted">No LLM calls — a canned reply (greeting, re-prompt or control response), which is also why there is no first-token mark.</p>`;
+  const anyCache = calls.some((c) => (c.cache_read_input_tokens || 0) > 0);
+  return `<table><thead><tr><th>#</th><th>ms</th><th>input tokens</th><th>cache read</th></tr></thead><tbody>
+    ${calls.map((c, i) => `<tr><td>${i + 1}</td><td class="num">${ms(c.ms)}</td>
+      <td class="num">${(c.input_tokens || 0).toLocaleString()}</td>
+      <td class="num">${(c.cache_read_input_tokens || 0).toLocaleString()}</td></tr>`).join("")}
+  </tbody></table>
+  ${calls.length > 1 ? `<p class="muted">More than one call: the router paid a classifier round trip on top of the answer.</p>` : ""}
+  ${anyCache ? "" : `<p class="muted">Zero prompt-cache reads is expected today — the system prompts sit under the model's minimum cacheable prefix length.</p>`}`;
+}
+
+function deltaChips(delta) {
+  return Object.entries(delta || {})
+    .map(([k, v]) => {
+      let text;
+      if (k === "messages") {
+        const items = (v.items || []).map((m) => `${m.type}${m.tools ? " → " + m.tools.join(",") : ""}`);
+        text = `+${v.appended} msg (${items.join(", ")})`;
+      } else if (v && typeof v === "object") {
+        text = `${k}: ${JSON.stringify(v)}`;
+      } else {
+        text = `${k}: ${v}`;
+      }
+      return `<span class="chip mono">${esc(text.length > 90 ? text.slice(0, 90) + "…" : text)}</span>`;
+    })
+    .join("");
+}
+
+function timelineHTML(turn) {
+  const nodes = turn.nodes || [];
+  if (!nodes.length) return `<p class="muted">No node timeline recorded for this turn.</p>`;
+  const scale = turn.total_ms || Math.max(...nodes.map((n) => n.at_ms + n.ms), 1);
+  const seen = {};
+  return `<div class="timeline">${nodes
+    .map((n) => {
+      seen[n.name] = (seen[n.name] || 0) + 1;
+      const rep = seen[n.name] > 1 ? ` <span class="muted">#${seen[n.name]}</span>` : "";
+      const left = (n.at_ms / scale) * 100;
+      const width = Math.max((n.ms / scale) * 100, 0.4);
+      return `<div class="tl-row">
+          <div class="mono">${esc(n.name)}${rep}</div>
+          <div class="tl-track"><i style="left:${left}%;width:${width}%"></i></div>
+          <div class="num muted">${ms(n.ms)}</div>
+        </div>
+        ${Object.keys(n.delta || {}).length ? `<div class="chips">${deltaChips(n.delta)}</div>` : ""}`;
+    })
+    .join("")}</div>`;
+}
+
+function voiceHTML(turn) {
+  const v = turn.voice;
+  if (!v) return "";
+  const fields = [
+    ["endpoint", v.endpoint_reason], ["audio", ms(v.audio_duration_ms)],
+    ["VAD soft", v.vad_soft_endpoint_ms == null ? "—" : ms(v.vad_soft_endpoint_ms)],
+    ["STT", ms(v.stt_total_ms)],
+    ["time to first audio", v.time_to_first_audio_ms == null ? "—" : ms(v.time_to_first_audio_ms)],
+    ["no_speech_prob", v.no_speech_prob == null ? "—" : v.no_speech_prob.toFixed(3)],
+    ["avg_logprob", v.avg_logprob == null ? "—" : v.avg_logprob.toFixed(3)],
+    ["TTS cache hits", v.tts_cache_hit ?? 0],
+    ["chars generated", v.chars_generated ?? 0],
+    ["chars heard", turn.chars_heard ?? v.chars_heard ?? 0],
+  ];
+  return `<div><h2>Voice</h2><div class="kv">${fields
+    .map(([k, val]) => `<div><span>${esc(k)}</span> ${esc(val)}</div>`)
+    .join("")}</div></div>`;
+}
+
+function turnHTML(turn, scale) {
+  const key = String(turn.turn_idx);
+  const tools = (turn.tool_calls || []).length
+    ? `<div><h2>Tools</h2>${Object.entries(turn.tool_ms || {})
+        .map(([n, v]) => `<span class="badge mono">${esc(n)} ${ms(v)}</span>`).join(" ")}
+       ${(turn.tool_errors || []).length
+          ? `<p><span class="badge bad">errors</span> <span class="mono">${esc((turn.tool_errors || []).join(", "))}</span></p>`
+          : ""}</div>`
+    : "";
+  return `<details class="turn" data-key="${key}" ${openTurns.has(key) ? "open" : ""}>
+    <summary>
+      <div class="turn-head">
+        <b>#${turn.turn_idx}</b>
+        <span class="badge">${esc(turn.modality || "?")}</span>
+        <span class="badge">${esc(turn.route || "unknown")}</span>
+        <span class="badge ${outcomeClass(turn.outcome)}">${esc(turn.outcome || "ok")}</span>
+        ${turn.cache_hit ? `<span class="badge ok">cache: ${esc(turn.cache_hit)}</span>` : ""}
+        ${turn.barge_in ? `<span class="badge warn">barged in (${turn.chars_heard ?? 0}/${turn.chars_generated ?? 0} chars heard)</span>` : ""}
+        <span style="flex:1"></span>
+        <span class="muted num">${ms(turn.total_ms)}</span>
+        <span class="muted">${new Date((turn.ts || 0) * 1000).toLocaleTimeString()}</span>
+      </div>
+      ${barHTML(turn, scale)}
+      <div class="muted">${esc((turn.stt_text || "").slice(0, 120))}</div>
+    </summary>
+    <div class="turn-body">
+      <div class="utterance">
+        <div><b>User</b> ${esc(turn.stt_text || "—")}
+          ${turn.stt_confidence != null ? `<span class="badge">conf ${turn.stt_confidence.toFixed(2)}</span>` : ""}</div>
+        <div><b>Agent</b> ${esc(turn.response_text || "—")}</div>
+      </div>
+      <div><h2>LLM calls</h2>${llmTable(turn)}</div>
+      ${tools}
+      <div><h2>Node timeline</h2>${timelineHTML(turn)}</div>
+      ${voiceHTML(turn)}
+      <details><summary class="muted">Raw record</summary><pre>${esc(JSON.stringify(turn, null, 2))}</pre></details>
+    </div>
+  </details>`;
+}
+
+async function renderDetail(sessionId) {
+  const res = await fetch("api/conversations/" + encodeURIComponent(sessionId));
+  if (res.status === 404) {
+    el("view").innerHTML = `<p class="empty">No trace data for that session.</p>`;
+    return;
+  }
+  const data = await res.json();
+  const body = JSON.stringify(data);
+  if (body === lastPayload) return;
+  lastPayload = body;
+
+  const turns = data.turns || [];
+  // One scale across every turn, so bars are comparable turn to turn.
+  const scale = Math.max(...turns.map((t) => t.total_ms || 0), 1);
+  const totals = turns.map((t) => t.total_ms || 0).sort((a, b) => a - b);
+  const p50 = totals.length ? totals[Math.floor(totals.length / 2)] : 0;
+
+  el("crumb").innerHTML = `/ <span class="mono">${esc(sessionId)}</span>`;
+  el("view").innerHTML = `
+    <div class="controls">
+      <a href="#/">← all conversations</a>
+      <span class="muted">${turns.length} turns · median ${ms(p50)} · worst ${ms(scale)}</span>
+      <span style="flex:1"></span>
+      <button id="pause">${paused ? "Resume" : "Pause"}</button>
+    </div>
+    ${legendHTML()}
+    ${turns.map((t) => turnHTML(t, scale)).join("")}`;
+
+  wireCommon();
+  // Keep expansion across polls -- a refresh must not collapse the turn
+  // you are in the middle of reading.
+  el("view").querySelectorAll("details.turn").forEach((d) => {
+    d.addEventListener("toggle", () => {
+      d.open ? openTurns.add(d.dataset.key) : openTurns.delete(d.dataset.key);
+    });
+  });
+}
+
+// --------------------------------------------------------------- shell
+
+function wireCommon() {
+  const p = el("pause");
+  if (!p) return;
+  p.className = paused ? "on" : "";
+  p.onclick = () => {
+    paused = !paused;
+    p.textContent = paused ? "Resume" : "Pause";
+    p.className = paused ? "on" : "";
+  };
+}
+
+async function render() {
+  const hash = location.hash || "#/";
+  try {
+    if (hash.startsWith("#/s/")) await renderDetail(decodeURIComponent(hash.slice(4)));
+    else await renderList();
+    el("stamp").textContent = (paused ? "paused · " : "") + "updated " + new Date().toLocaleTimeString();
+  } catch (err) {
+    el("stamp").textContent = "error: " + err;
+  }
+}
+
+function tick() {
+  if (!paused) render();
+}
+
+window.addEventListener("hashchange", () => {
+  lastPayload = "";
+  openTurns.clear();
+  render();
+});
+
+(async function start() {
+  try {
+    CONF = await (await fetch("api/config")).json();
+  } catch (_) {}
+  await render();
+  timer = setInterval(tick, Math.max(1, CONF.poll_seconds || 5) * 1000);
+})();
+</script>
+</body>
+</html>

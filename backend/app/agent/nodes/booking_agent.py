@@ -7,6 +7,8 @@ booking answers are user- and date-specific.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from langchain_core.messages import SystemMessage, ToolMessage
 
 from app.agent.llm import get_booking_llm, message_text
@@ -15,6 +17,7 @@ from app.agent.prompts.system_prompt import (
     BOOKING_SYSTEM_PROMPT_VOICE,
 )
 from app.agent.state import ConversationState
+from app.config import settings
 from app.observability import traced_llm_invoke
 
 
@@ -35,6 +38,33 @@ _SYSTEM_MESSAGES = {
 # the *next* separate user turn should be free to route to faq again
 # instead of being pinned to the booking branch.
 _TERMINAL_TOOLS = {"create_appointment", "cancel_appointment", "reschedule_appointment"}
+
+
+def _today_message(user_timezone: str | None) -> SystemMessage:
+    """Today's date, in the patient's own timezone.
+
+    The model has no reliable notion of "now" -- left to guess, it reaches
+    for its training cutoff, which is how a request for the 25th of August
+    2026 became a tool call for 2025-08-25. It still must not compute
+    dates (the tools resolve the patient's words), but it needs an anchor
+    to sanity-check one and to talk about days coherently.
+
+    Separate message after the cached prompt, for the same reason as
+    _identity_message: the cached variants must stay byte-identical, and
+    this string changes daily.
+    """
+    from app.services.slot_parser import resolve_timezone
+
+    today = datetime.now(resolve_timezone(user_timezone))
+    return SystemMessage(
+        content=(
+            f"Today is {today:%A, %d %B %Y} in the patient's timezone. "
+            f"Appointments can be booked from tomorrow up to "
+            f"{settings.booking_max_horizon_days} days ahead. Use this only to "
+            f"reason about what the patient means -- always pass their own "
+            f"words to the tools and let the tools resolve the date."
+        )
+    )
 
 
 def _identity_message(patient_id: str) -> SystemMessage:
@@ -61,7 +91,11 @@ async def booking_agent(state: ConversationState) -> dict:
     system = _SYSTEM_MESSAGES[state.get("modality") or "text"]
     history = state.get("messages", [])  # includes this turn's HumanMessage + any tool results
     patient_id = state.get("patient_id")
-    prefix = [system, _identity_message(patient_id)] if patient_id else [system]
+    # Everything after `system` is per-turn context appended *after* the
+    # cached prefix -- never inside it, or the prompt cache misses.
+    prefix = [system, _today_message(state.get("user_timezone"))]
+    if patient_id:
+        prefix.append(_identity_message(patient_id))
     resp = await traced_llm_invoke(llm, [*prefix, *history], stream_to_client=True)
 
     update: dict = {"messages": [resp]}

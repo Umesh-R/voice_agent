@@ -30,7 +30,9 @@ from app.observability import (
     traced_tool,
     turn_collection,
 )
+from app.observability.turn_context import record_node, record_response_text
 from app.services.session_replay import SessionReplayStore
+from app.services.trace_store import TraceStore
 
 _exporter = InMemorySpanExporter()
 _provider = TracerProvider()
@@ -79,7 +81,10 @@ async def test_traced_llm_invoke_times_and_counts_tokens():
     fake_llm = SimpleNamespace()
 
     async def ainvoke(_messages):
-        return SimpleNamespace(content="hi", usage_metadata={"input_tokens": 42})
+        return SimpleNamespace(
+            content="hi",
+            usage_metadata={"input_tokens": 42, "input_token_details": {"cache_read": 1024}},
+        )
 
     fake_llm.ainvoke = ainvoke
 
@@ -90,6 +95,88 @@ async def test_traced_llm_invoke_times_and_counts_tokens():
     assert collector.llm_ms > 0
     assert collector.llm_input_tokens == 42
     assert "llm" in {s.name for s in _exporter.get_finished_spans()}
+    # The prompt-cache read count rides along so a prefix that never
+    # caches is visible in the flight recorder rather than assumed.
+    assert collector.llm_calls[0]["cache_read_input_tokens"] == 1024
+
+
+class _Chunk:
+    """Minimal stand-in for AIMessageChunk: concatenable, like the real
+    streamed chunks traced_llm_invoke aggregates."""
+
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+    def __add__(self, other: "_Chunk") -> "_Chunk":
+        return _Chunk(self.content + other.content)
+
+
+async def test_llm_calls_break_down_a_multi_call_turn():
+    """llm_ms is a sum: a turn that classifies *and* answers reports one
+    number for two round trips. llm_calls is what tells them apart."""
+
+    def _llm(tokens: int):
+        async def ainvoke(_messages):
+            return SimpleNamespace(content="x", usage_metadata={"input_tokens": tokens})
+
+        return SimpleNamespace(ainvoke=ainvoke)
+
+    with turn_collection("sess-multi", 0) as collector:
+        await traced_llm_invoke(_llm(10), [])
+        await traced_llm_invoke(_llm(700), [])
+
+    assert [c["input_tokens"] for c in collector.llm_calls] == [10, 700]
+    assert collector.llm_input_tokens == 710
+    assert sum(c["ms"] for c in collector.llm_calls) == pytest.approx(collector.llm_ms, abs=0.5)
+
+
+async def test_streaming_stamps_first_token_and_skips_empty_chunks():
+    from app.streaming import token_stream
+
+    class StreamingLLM:
+        async def astream(self, _messages):
+            # A leading metadata-only chunk carries no text; the user
+            # perceives the response as starting at the first visible one.
+            for text in ("", "Hel", "lo"):
+                yield _Chunk(text)
+
+        async def ainvoke(self, _messages):  # pragma: no cover - not reached
+            raise AssertionError("should have streamed")
+
+    deltas: list[str] = []
+
+    async def sink(text: str) -> None:
+        deltas.append(text)
+
+    with turn_collection("sess-stream", 0) as collector:
+        with token_stream(sink):
+            await traced_llm_invoke(StreamingLLM(), [], stream_to_client=True)
+
+    assert deltas == ["Hel", "lo"]
+    assert collector.first_token_ms is not None
+    assert 0 < collector.first_token_ms <= collector.llm_ms + 1
+
+
+async def test_first_token_is_stamped_once_across_calls():
+    async def astream(_messages):
+        yield _Chunk("a")
+
+    from app.streaming import token_stream
+
+    llm = SimpleNamespace(astream=astream)
+
+    async def sink(_text: str) -> None:
+        pass
+
+    with turn_collection("sess-once", 0) as collector:
+        with token_stream(sink):
+            await traced_llm_invoke(llm, [], stream_to_client=True)
+            first = collector.first_token_ms
+            await traced_llm_invoke(llm, [], stream_to_client=True)
+
+    # A booking turn streams from booking_agent more than once; TTFT is
+    # the *first* one, not the most recent.
+    assert collector.first_token_ms == first
 
 
 async def test_traced_tool_records_success_and_span():
@@ -153,6 +240,37 @@ def test_emit_turn_trace_observes_histograms_per_stage():
     assert _sample("stt_confidence_count") == conf_before + 1
     assert trace_obj.outcome == "ok"
     assert trace_obj.stt_confidence == 0.82
+
+
+def test_embed_and_first_token_reach_their_metrics():
+    ttft_labels = {"route": "faq"}
+    ttft_before = _sample("time_to_first_token_seconds_count", ttft_labels)
+    embed_before = _sample("turn_latency_seconds_count", {"stage": "embed", "route": "faq"})
+
+    with turn_collection("sess-ttft", 0) as collector:
+        collector.route = "faq"
+        collector.embed_ms = 18.0
+        collector.cache_lookup_ms = 24.0
+        collector.first_token_ms = 410.0
+
+    emit_turn_trace(build_turn_trace(collector, total_ms=900.0))
+
+    assert _sample("time_to_first_token_seconds_count", ttft_labels) == ttft_before + 1
+    assert (
+        _sample("turn_latency_seconds_count", {"stage": "embed", "route": "faq"})
+        == embed_before + 1
+    )
+    assert _sample("turn_latency_seconds_count", {"stage": "cache_lookup", "route": "faq"}) >= 1
+
+
+def test_canned_reply_turn_records_no_first_token():
+    """A greeting or re-prompt never streams, so there is no TTFT to
+    observe -- the histogram must stay untouched rather than log a zero."""
+    before = _sample("time_to_first_token_seconds_count", {"route": "finalize"})
+    with turn_collection("sess-canned", 0) as collector:
+        collector.route = "finalize"
+    emit_turn_trace(build_turn_trace(collector, total_ms=5.0))
+    assert _sample("time_to_first_token_seconds_count", {"route": "finalize"}) == before
 
 
 async def test_intent_router_funnel_and_route_recording():
@@ -333,4 +451,85 @@ async def test_turn_trace_log_line_is_json(caplog):
     assert payload["session_id"] == "sess-log"
     assert payload["turn_idx"] == 7
     assert payload["total_ms"] == 42.0
+
+
+# ------------------------------------------------------- trace store
+
+
+async def test_handle_turn_persists_a_trace_record(turn_env):
+    ws, redis, _ = turn_env
+
+    await ws._handle_turn(FakeWebSocket(), "sess-tr", None, b"blob", FakeTTS())
+
+    turns = await TraceStore(redis).fetch("sess-tr")
+    assert len(turns) == 1
+    record = turns[0]
+    assert record["session_id"] == "sess-tr"
+    assert record["turn_idx"] == 0
+    # "unknown" is correct here: route is recorded by the graph's own
+    # edge function, which this fixture's FakeGraph replaces.
+    assert record["route"] == "unknown"
+    assert record["stt_text"] == "what are your opening hours"
+    assert record["modality"] == "voice"
+    # the conversation is discoverable without knowing its id
+    assert [s["session_id"] for s in await TraceStore(redis).list_sessions()] == ["sess-tr"]
+
+
+async def test_trace_store_disabled_writes_nothing(turn_env, monkeypatch):
+    ws, redis, _ = turn_env
+    monkeypatch.setattr(settings, "trace_store_enabled", False)
+
+    await ws._handle_turn(FakeWebSocket(), "sess-nostore", None, b"blob", FakeTTS())
+    assert await TraceStore(redis).fetch("sess-nostore") == []
+
+
+async def test_trace_store_failure_does_not_break_the_turn(turn_env, monkeypatch):
+    """A debugging surface must never take down a conversation."""
+    ws, redis, _ = turn_env
+
+    async def broken_hset(*args, **kwargs):
+        raise RuntimeError("redis down")
+
+    monkeypatch.setattr(redis, "hset", broken_hset)
+
+    socket = FakeWebSocket()
+    await ws._handle_turn(socket, "sess-broken", None, b"blob", FakeTTS())
+
+    # the turn still completed end to end
+    assert [f["type"] for f in socket.json_frames][-1] == "turn_end"
+    assert socket.binary_frames == [b"tts:We are open 9 to 5."]
+
+
+async def test_text_turn_records_nodes_and_response_text(monkeypatch):
+    """The session_ws text path, end to end: a real graph run through the
+    instrumented nodes, persisted where the viewer will read it."""
+    import app.session_ws as sws
+
+    redis = FakeAsyncRedis()
+    monkeypatch.setattr(sws, "get_redis", lambda: redis)
+
+    graph_result = {
+        "final_response_text": "We are open 9 to 5.",
+        "route": "faq",
+        "booking_context": {},
+    }
+
+    class FakeGraph:
+        async def ainvoke(self, payload, config=None):
+            # stand in for the node wrapper, which a fake graph bypasses
+            record_node("intent_router", 1.0, 2.0, {"route": "faq"})
+            record_response_text(graph_result["final_response_text"])
+            return graph_result
+
+    monkeypatch.setattr(sws, "get_compiled_graph", lambda: FakeGraph())
+
+    session = sws.SessionState(thread_id="sess-text")
+    await sws._text_turn(FakeWebSocket(), session, "pat-1", "when are you open", "t-1", None)
+
+    record = (await TraceStore(redis).fetch("sess-text"))[0]
+    assert record["modality"] == "text"
+    assert record["turn_id"] == "t-1"
+    assert record["patient_id"] == "pat-1"
+    assert record["response_text"] == "We are open 9 to 5."
+    assert [n["name"] for n in record["nodes"]] == ["intent_router"]
 

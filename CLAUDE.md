@@ -90,6 +90,8 @@ cp .env.example .env   # fill in ANTHROPIC_API_KEY
 docker compose up --build
 # frontend: http://localhost:8080
 # gateway ws: ws://localhost:8000/ws/session/{thread_id}
+# trace viewer: http://localhost:8004  (read-only; per-turn latency +
+#   node-by-node state transitions for every conversation)
 
 # Deploy to minikube/k3s -- see README.md for the full build+apply sequence
 minikube start
@@ -126,8 +128,9 @@ assumed -- don't treat their contents as constraints on new work.
 Five deployable units, each independently scalable in `deploy/k8s/`:
 `frontend` (static nginx), `gateway` (FastAPI, hosts the LangGraph agent
 in-process), `stt-service` (faster-whisper), `tts-service` (edge-tts),
-`redis`, plus an optional sixth (`mock-booking-api`) that stands in for the
-company's API until the real one is available. There is no separate "agent"
+`redis`, plus two optional extras: `mock-booking-api`, which stands in for
+the company's API until the real one is available, and `trace-viewer`
+(port 8004), a read-only operator UI over the conversation trace store. There is no separate "agent"
 service -- LangGraph runs inside the gateway process; conversation state
 lives in Redis so the gateway itself is stateless and can scale
 horizontally.
@@ -354,7 +357,18 @@ Key things that aren't obvious from any single file:
   invariant holds.
 - **Routing is rule-based first** (keyword match in `intent_router.py`),
   falling back to a one-word Haiku classification only on ambiguous input,
-  specifically to avoid paying an LLM call just to route every turn.
+  specifically to avoid paying an LLM call just to route every turn. That
+  fallback is not cheap — measured at ~860 ms, roughly half the perceived
+  latency of a short FAQ turn — so `_keyword_route` matches booking *and*
+  FAQ keywords (booking wins ties: "how much does an appointment cost" is
+  a booking turn). A **bare greeting never routes at all**: `_is_greeting`
+  matches the whole utterance and takes the `finalize` edge with the
+  canned `GREETING_TEXT`, so the commonest opening turn costs zero LLM
+  calls and zero embeddings and completes in ~30 ms. Whole-utterance
+  match is the point — "hi, can I book something?" is a booking turn that
+  merely opens with a greeting. Classifier calls use `get_classifier_llm()`
+  (`max_tokens=8`, `temperature=0`), kept separate from `get_llm()` so
+  routing and answer-generation settings can't drift into each other.
 - **`booking_context` is a coarse in-progress marker**, not structured
   slot data (no doctor/date/time fields tracked there). It's set to
   `{"in_progress": True}` whenever `booking_agent` responds without a tool
@@ -394,6 +408,17 @@ Key things that aren't obvious from any single file:
   retrieval step at this corpus size) — it is **placeholder copy awaiting
   the real company content**, and editing it changes both the prompt-cache
   prefix and the semantic cache's version hash.
+
+  **Those breakpoints are dormant today, and that is expected.** Haiku
+  4.5's minimum cacheable prefix is 4096 tokens; the FAQ prompt is ~500
+  and the booking prompt ~600, and a prefix under the minimum silently
+  doesn't cache — no error, just a permanent zero. `TurnTrace.llm_calls`
+  now carries `cache_read_input_tokens` per call, so this is observable
+  rather than assumed. Don't rip the machinery out to "fix" the zero: the
+  corpus is placeholder copy that will plausibly clear the threshold, and
+  the byte-stability discipline costs nothing while it waits. Do re-check
+  the number if the model changes — the minimum is not monotonic across
+  generations.
 - **TTS caching happens outside the graph entirely**, in
   `app/audio/tts_client.py` over `services/tts_cache.py`, keyed by
   `sha256(cache_version:voice:speed:text)` — currently `v2`, which is when
@@ -414,23 +439,68 @@ Key things that aren't obvious from any single file:
 ### Slots: parsing and validation (`app/services/slot_parser.py`, `app/models/slots.py`)
 
 **The LLM never does date arithmetic.** Relative expressions ("next
-Thursday", "tomorrow at 2") are passed through verbatim and resolved by
-`dateparser` against an explicit `RELATIVE_BASE` — an LLM has no reliable
-notion of today and is bad at calendar math. The user's browser timezone
-is captured at session init (frontend → `tz` query param → graph state)
-and is untrusted input: anything `zoneinfo` rejects falls back to
-`clinic_timezone`. Parsing happens in the user's zone; storage and
-transmission are UTC. `dateparser` returns `None` for "next <weekday>",
-which voice users say constantly, so that phrasing is rewritten to the
-bare weekday plus `PREFER_DATES_FROM="future"`.
+Thursday", "tomorrow at 2", "the 26th") are passed through verbatim and
+resolved by `dateparser` against an explicit `RELATIVE_BASE` — an LLM has
+no reliable notion of today and is bad at calendar math. The user's
+browser timezone is captured at session init (frontend → `tz` query param
+→ graph state) and is untrusted input: anything `zoneinfo` rejects falls
+back to `clinic_timezone`. Parsing happens in the user's zone; storage and
+transmission are UTC.
+
+**No booking tool docstring may advertise ISO or `YYYY-MM-DD` as an
+argument format** (pinned by a test). The resolver still accepts both, but
+`get_availability` used to offer `YYYY-MM-DD` and forbid computing dates
+in the same sentence; the model took the offer, and having decided to emit
+a date it had to invent a year — it booked against `2025-08-25` in a 2026
+conversation. `booking_agent` appends `_today_message` after the cached
+system prompt (same placement rule as `_identity_message`, and it changes
+daily so it *cannot* live inside the cached prefix) to give the model an
+anchor without asking it to compute anything.
+
+**Two pre-passes exist because `dateparser` gets these wrong, not because
+it can't parse them** (`slot_parser.py`):
+
+- `_NEXT_WEEKDAY` — "next <weekday>" returns `None`, and voice users say
+  it constantly. Rewritten to the bare weekday plus
+  `PREFER_DATES_FROM="future"`.
+- `_rewrite_bare_day` — a bare day of month is resolved **silently and
+  wrongly**. Days 1–12 are read as *month numbers* with the day carried
+  over from `RELATIVE_BASE`, so on 2026-08-14 "the 5th" became 2027-05-14
+  and "the 2nd" 2027-02-14 — nine months out, no error. Days 13–31 survive
+  only because they aren't valid months. Separately, `PREFER_DATES_FROM`
+  "future" does *not* roll a day that has already passed this month into
+  the next one, so "the 26th" said on the 28th landed two days in the
+  past. The rewrite resolves to the next occurrence of that day, skipping
+  months too short to contain it, and is deliberately narrow — anything
+  carrying a month name, a year, or a clock time falls through untouched.
+
+**Ambiguity is a return value, not a guess.** When the next occurrence of
+a bare day falls outside the booking horizon (reachable via the
+short-month skip: "the 31st" said in September), `parse_when` raises
+`AmbiguousDate` and the tool asks the patient which month. Don't "fix"
+this by picking the nearer month.
 
 `BookingSlots` validation runs **at the tool boundary, before any network
 call**: a backend rejection costs a full LLM + TTS round trip of dead air,
-while these checks are local and free. Business-hours and weekday checks
-use the clinic's timezone regardless of where the user is, and the error
-messages are deliberately written to be *speakable* so the agent can ask
-the right follow-up immediately. "now" and the tunables are injectable via
-the pydantic validation context, so tests are deterministic.
+while these checks are local and free. The window rule lives in
+`check_booking_window` (module-level in `models/slots.py`) so the
+read-only `get_availability` applies it too — without that it confirmed a
+year-old date had six free slots, telling the agent its invented date was
+fine one turn before any booking was attempted. The three window
+outcomes are deliberately **distinct sentences**: past, too-soon, and
+beyond-horizon used to share one "too soon or already past", which is how
+a date a year in the past read to the agent as a problem with the *time* —
+it re-offered 9am, 10am and 11am on a dead date rather than re-asking for
+the day. Each message now names which field to ask about.
+`booking_max_horizon_days` (30) is also what makes an off-by-a-year date
+unreachable in both directions, which is why the confirmation readback
+carries no year.
+
+Business-hours and weekday checks use the clinic's timezone regardless of
+where the user is, and the error messages are deliberately written to be
+*speakable* so the agent can ask the right follow-up immediately. "now"
+and the tunables are injectable via the pydantic validation context, so
+tests are deterministic.
 
 ### Booking API integration (`backend/app/services/booking_client.py`)
 
@@ -458,6 +528,19 @@ dependency, kept lightweight deliberately for a budget local-cluster pod).
 Similarity search is brute-force cosine over cached entries in Python, not
 a Redis vector index -- plain `redis:7-alpine` is enough at FAQ-corpus scale;
 swap to RedisVL/Redis Stack only if the corpus grows large.
+
+**The model is baked into `Dockerfile.gateway` and warmed at startup**
+(`_warm_models` in `main.py`), for the same reason `stt-service` bakes
+whisper. Left lazy it loaded on the first FAQ turn *inside the request* —
+~700 ms with the weights already on disk, several seconds in a fresh pod
+that has to fetch ~130 MB from HuggingFace first. Warming in the lifespan
+keeps `/readyz` false until the pod can actually serve a fast first turn.
+Embedding then runs via `_embed_async` (`asyncio.to_thread`): ONNX
+inference is blocking CPU work and the gateway is a single uvicorn worker,
+so running it inline stalls every *other* session's audio frames too.
+`lookup` fetches entries with one `MGET` rather than a `GET` per id —
+the `:index` set has no TTL of its own, so its dead ids used to cost a
+round trip each.
 
 Entries live under `faq_cache:{namespace}:{version}:entry:<uuid>` with a
 sibling `:index` set of ids. **The version is a content hash of the FAQ
@@ -586,10 +669,23 @@ gateway's KEDA scale signal (the TTS scaler's `tts_in_flight_requests`
 comes from `tts-service`'s own `/metrics`, and the STT scaler reads the
 Redis list directly, so neither is a gateway metric).
 `time_to_first_audio_seconds` is the user-facing number (end of
-user speech → first synthesized byte); `turn_latency_seconds{stage,route}`
-breaks a turn down; `cache_hit_ratio` is a per-process running ratio since
-startup, with the raw `cache_lookup_total` counts also exported so PromQL
-can compute windowed ratios.
+user speech → first synthesized byte), and
+`time_to_first_token_seconds{route}` is its text-path sibling (turn start
+→ first streamed token). Prefer both over `total_ms`: responses stream, so
+the total keeps running long after the user started reading.
+`turn_latency_seconds{stage,route}` breaks a turn down (`stt`, `llm`,
+`embed`, `cache_lookup`, `tool`, `tts`); `cache_hit_ratio` is a
+per-process running ratio since startup, with the raw `cache_lookup_total`
+counts also exported so PromQL can compute windowed ratios.
+
+`TurnTrace.llm_ms` is a **sum** across every LLM call in the turn, which
+can't distinguish a slow classifier from a slow answer —
+`TurnTrace.llm_calls` carries the per-call breakdown
+(`{ms, input_tokens, cache_read_input_tokens}`) for exactly that. A
+two-entry `llm_calls` on an faq turn means the router paid a classifier
+round trip; an empty one means a canned reply (greeting, re-prompt,
+control response) and `first_token_ms` is then `None`, since nothing
+streamed.
 
 The **tool-error streak lives in Redis, not graph state**
 (`session:{id}:tool_error_streak`, written by the ws layer): it has to
@@ -612,6 +708,61 @@ commented out while handoff is disabled). These stay cluster-local — the
 ingress routes only `/ws` to the gateway and everything else to the
 frontend, so keep it that way rather than adding a catch-all gateway path.
 
+### The trace store and viewer (`services/trace_store.py`, `app/trace_viewer/`)
+
+Prometheus keeps aggregates and the `turn_trace` logger keeps per-turn
+detail, but neither answers "show me what happened in *this*
+conversation". The trace store is the third sink: one record per turn
+under `trace:{session_id}:turns` (a HASH keyed by `turn_idx`, not a list —
+barge-in has to amend a turn already written), indexed by a
+`trace:index` ZSET so the conversation list needs no `SCAN`.
+
+The **viewer is a second uvicorn app on port 8004** running from the same
+gateway image (`app.trace_viewer.main:app`). It reads Redis directly and
+never calls the gateway: browser polling must not land on the
+latency-critical process. It issues no Redis writes and defines no
+non-GET routes — `test_trace_viewer.py` enforces the second half by
+walking the route table. Like `/internal/*` it is **not** on the ingress;
+trace records carry transcripts and replies, and reachability is the
+security model.
+
+Three things fed it that did not exist before, and all three matter
+beyond the UI:
+
+- **Per-node timings and state deltas.** `graph.py` wraps every node in
+  `observed_node` at registration (not via `traced_node`, which records
+  no timing and whose separate `span_name` has already drifted — and
+  `tool_executor` is a `ToolNode` instance with nothing to decorate). A
+  node's returned partial update *is* the state delta, so there is no
+  diffing; `state_delta.py` summarizes it, and **never dumps `messages`
+  wholesale** — messages collapse to type + char count + tool names.
+  This still does not put observability into graph state: the wrapper
+  reads the return value in the wiring layer and writes to the
+  ContextVar collector.
+- **The continuous-voice path is now traced at all.** It previously
+  emitted only the separate `turn_metrics` log line and no `TurnTrace`.
+  `_on_hard_endpoint` opens the collector; all four of its exits (STT
+  failure, hallucination reject, rejected confirmation, completed turn)
+  produce a trace, because an utterance that never woke the agent is
+  exactly what you open the viewer to see. The `turn_metrics` line is
+  untouched — `scripts/stt_latency_report.py` parses it — and its numbers
+  ride onto the trace as an extra. **Consequence worth knowing:**
+  `turn_latency_seconds`, `time_to_first_token_seconds` and
+  `stt_confidence` now receive the primary voice path's data for the
+  first time, and `prometheus-alerts.yaml` alerts on p95 of exactly
+  those. Expect to re-tune those thresholds.
+- **Barge-in amends rather than mutates.** Generation finishes long
+  before playback, so the barged-into turn is normally already retired
+  and its record already stored, and `_barge_in` runs from `feed_frame`'s
+  stack where the collector is not active. It calls
+  `recorder.amend(turn_idx, ...)`; a missing turn is a silent no-op.
+
+Redis is bounded by a per-session turn cap, a global session cap and a
+7-day sliding TTL (`trace_*` in `config.py`) — roughly 80 MB at the
+defaults. Node deltas dominate record size, which is why strings truncate
+at 200 chars and the node list caps at 64. Re-do that arithmetic before
+raising `trace_max_sessions`.
+
 ### Continuous voice is an optional install
 
 `silero-vad` + `torch` live in the `voice` extra
@@ -621,6 +772,14 @@ degrades to "voice unavailable, please type" if the import fails. The
 test suite runs without them — VAD is injected everywhere, so
 `tests/test_segmenter.py` and `tests/test_voice_pipeline.py` drive the
 state machine with scripted probabilities and never load a model.
+
+`_warm_models` also pre-loads the VAD at startup, but note what that does
+and doesn't do: `load_silero_vad` deliberately does **not** memoize — the
+model carries RNN state between frames, so sessions must each get their
+own — and the warm-up is buying the expensive *shared* part instead
+(importing torch, importing silero_vad, initializing the onnxruntime
+provider). Don't "optimize" it into an `lru_cache`; that would cross-
+contaminate VAD state between concurrent sessions.
 
 **The container image does install the extra** (`Dockerfile.gateway`),
 because the compose/k8s stack is expected to serve the mic. The degraded

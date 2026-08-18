@@ -91,6 +91,16 @@ TIME_TO_FIRST_AUDIO = Histogram(
     buckets=(0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.6, 2.0, 3.0, 5.0),
 )
 
+# Its text-path sibling: turn start -> first streamed token. Responses
+# stream, so this is what a chat user actually waits through -- total_ms
+# keeps running while they are already reading.
+TIME_TO_FIRST_TOKEN = Histogram(
+    "time_to_first_token_seconds",
+    "Turn start to first streamed response token",
+    ["route"],
+    buckets=(0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0, 5.0),
+)
+
 ENDPOINT_DECISION = Counter(
     "endpoint_decision",  # exposed as endpoint_decision_total
     "Soft-endpoint completeness verdicts",

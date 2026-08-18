@@ -22,7 +22,7 @@ def _fake_llm(monkeypatch, label: str):
 
     import app.agent.llm as llm_module
 
-    monkeypatch.setattr(llm_module, "get_llm", lambda: FakeLLM())
+    monkeypatch.setattr(llm_module, "get_classifier_llm", lambda: FakeLLM())
 
 
 def _no_llm(monkeypatch):
@@ -31,6 +31,8 @@ def _no_llm(monkeypatch):
     def _boom():
         raise AssertionError("LLM should not be called on this path")
 
+    # Both, so a path that quietly switched clients would still fail here.
+    monkeypatch.setattr(llm_module, "get_classifier_llm", _boom)
     monkeypatch.setattr(llm_module, "get_llm", _boom)
 
 

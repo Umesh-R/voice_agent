@@ -6,12 +6,20 @@ company booking API lives there, not here.
 Structural rules enforced at this boundary (never by prompt text):
 
 - Date/time arguments arrive as the *user's words* ("next Thursday at
-  2pm") or ISO -- either way they are resolved locally with dateparser in
-  the user's browser timezone (InjectedState) and validated with
-  BookingSlots (tz-aware, minimum lead time, clinic business hours)
-  BEFORE any network call. Validation failures return a speakable error
-  payload to the model instead of raising, so the agent can ask the right
-  follow-up without a backend round trip. Wire format is always UTC ISO.
+  2pm", "the 26th at 11 am") and are resolved locally with dateparser in
+  the user's browser timezone (InjectedState), then validated with
+  BookingSlots (tz-aware, minimum lead time, booking horizon, clinic
+  business hours) BEFORE any network call. Validation failures return a
+  speakable error payload to the model instead of raising, so the agent
+  can ask the right follow-up without a backend round trip. Wire format is
+  always UTC ISO.
+
+  **No docstring here may offer ISO or YYYY-MM-DD as an argument format.**
+  The resolver still accepts both, but advertising them invites the model
+  to do calendar arithmetic -- which it did, booking against 2025-08-25
+  when the year was 2026, then retrying times on a dead date while the
+  read-only availability tool confirmed the date was fine. A structural
+  test pins this.
 
 - Availability is checked against the API before booking/rescheduling,
   inside the idempotency guard's critical section -- so a checkpoint
@@ -36,7 +44,7 @@ from langgraph.prebuilt import InjectedState
 from pydantic import ValidationError
 
 from app.config import settings
-from app.models.slots import BookingSlots, speakable_errors
+from app.models.slots import BookingSlots, check_booking_window, speakable_errors
 from app.observability import observe_funnel_stage, traced_tool
 from app.services.audit_log import AuditLog
 from app.services.booking_client import BookingClient
@@ -46,7 +54,7 @@ from app.services.idempotency import (
     operation_idem_key,
 )
 from app.services.redis_client import get_redis
-from app.services.slot_parser import parse_when, resolve_timezone, to_utc_iso
+from app.services.slot_parser import AmbiguousDate, parse_when, resolve_timezone, to_utc_iso
 
 _client = BookingClient()
 
@@ -88,6 +96,24 @@ _MISSING_PATIENT_MESSAGE = (
     "theirs before booking."
 )
 
+_AMBIGUOUS_MONTH_MESSAGE = (
+    "the patient gave a day of the month but it's not clear which month "
+    "they mean -- ask them for the month explicitly, then try again."
+)
+
+
+def _resolve(when: str, state: dict) -> datetime | dict:
+    """Resolve the patient's words to a datetime, or return a speakable
+    error payload. Ambiguity is answered with a question about the month
+    rather than a guess (see _rewrite_bare_day in services/slot_parser)."""
+    try:
+        parsed = parse_when(when, state.get("user_timezone"))
+    except AmbiguousDate:
+        return _validation_error("ambiguous_month", _AMBIGUOUS_MONTH_MESSAGE)
+    if parsed is None:
+        return _validation_error("unparseable_datetime", _UNPARSEABLE_MESSAGE)
+    return parsed
+
 
 class _SlotUnavailable(Exception):
     def __init__(self, available_times: list[str]):
@@ -100,9 +126,9 @@ def _parse_and_validate(
 ) -> datetime | dict:
     """Resolve `when` in the user's zone and validate it locally.
     Returns the tz-aware datetime, or a speakable error payload."""
-    start = parse_when(when, state.get("user_timezone"))
-    if start is None:
-        return _validation_error("unparseable_datetime", _UNPARSEABLE_MESSAGE)
+    start = _resolve(when, state)
+    if isinstance(start, dict):
+        return start
     try:
         BookingSlots(patient_id=patient_id, provider_id=provider_id, start=start)
     except ValidationError as exc:
@@ -135,16 +161,27 @@ async def list_doctors(specialty: str | None = None) -> list[dict]:
 @traced_tool
 async def get_availability(
     doctor_id: str, date: str, state: Annotated[dict, InjectedState]
-) -> list[dict] | dict:
+) -> dict:
     """Get available appointment slots for a doctor on a given day. Pass the
-    day in the patient's own words ("next Thursday", "tomorrow") or as
-    YYYY-MM-DD -- do not compute calendar dates yourself."""
-    parsed = parse_when(date, state.get("user_timezone"))
-    if parsed is None:
-        return _validation_error("unparseable_datetime", _UNPARSEABLE_MESSAGE)
+    day in the patient's own words -- "next Thursday", "tomorrow", "the
+    26th". Never compute or convert a calendar date yourself; this tool
+    resolves it against the real clock."""
+    parsed = _resolve(date, state)
+    if isinstance(parsed, dict):
+        return parsed
+    # The same window rule the booking tools apply. Without it this tool
+    # happily confirmed a date a year in the past -- the API stub returns
+    # slots for any date string -- which told the agent its wrong date was
+    # fine and sent the whole conversation down a dead end.
+    window_error = check_booking_window(parsed)
+    if window_error is not None:
+        return _validation_error("invalid_slot", window_error)
+
     clinic_date = parsed.astimezone(resolve_timezone(None)).strftime("%Y-%m-%d")
     slots = await _client.get_availability(doctor_id=doctor_id, date=clinic_date)
-    return [s.model_dump() for s in slots]
+    # Echo back the date we resolved, so the model sees what the system
+    # understood rather than a reflection of whatever it sent.
+    return {"date": clinic_date, "slots": [s.model_dump() for s in slots]}
 
 
 @tool
@@ -159,8 +196,9 @@ async def create_appointment(
     """Book an appointment. Call this as soon as the doctor, date, and time
     are known -- the system asks the patient for explicit confirmation
     before the booking is actually made. Pass `when` in the patient's own
-    words ("next Thursday at 2 pm") or as an ISO timestamp -- do not
-    compute or convert dates yourself.
+    words -- "next Thursday at 2 pm", "the 26th at 11 am". Never compute
+    or convert a calendar date yourself; this tool resolves it against the
+    real clock.
 
     Omit `patient_id` when the session already identifies the patient --
     it is optional precisely so an identified session never has to be
@@ -230,8 +268,9 @@ async def reschedule_appointment(
     appointment_id: str, when: str, state: Annotated[dict, InjectedState]
 ) -> dict:
     """Reschedule an existing appointment to a new day/time. Pass `when` in
-    the patient's own words ("next Thursday at 2 pm") or as an ISO
-    timestamp -- do not compute or convert dates yourself."""
+    the patient's own words -- "next Thursday at 2 pm", "the 26th at 11
+    am". Never compute or convert a calendar date yourself; this tool
+    resolves it against the real clock."""
     patient = state.get("patient_id") or ""
     start = _parse_and_validate(when, state, patient, provider_id="unknown")
     if isinstance(start, dict):

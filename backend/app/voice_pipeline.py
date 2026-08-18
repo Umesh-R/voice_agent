@@ -45,7 +45,16 @@ from app.audio.sentence_stream import AudioChunk, SentenceBuffer
 from app.audio.speech_text import sanitize_for_speech
 from app.audio.stt_prompt import AWAITING_CONFIRMATION, agent_state_for, build_prompt
 from app.config import settings
-from app.observability import get_tracer
+from app.observability import (
+    build_turn_trace,
+    emit_turn_trace,
+    get_tracer,
+    get_collector,
+    record_extra,
+    record_outcome,
+    record_tts_ms,
+    turn_collection,
+)
 from app.observability.metrics import (
     BARGE_IN,
     ENDPOINT_DECISION,
@@ -98,6 +107,10 @@ class ActiveTurn:
     metrics: TurnMetrics | None = None
     speech_ended_at: float = 0.0
     cancelled: bool = False
+    # Stamped at the hard endpoint. Barge-in usually lands after this
+    # turn's trace has already been written, so it needs the index to
+    # amend the stored record rather than a collector to mutate.
+    turn_idx: int | None = None
 
 
 class VoicePipeline:
@@ -113,6 +126,7 @@ class VoicePipeline:
         patient_id: str | None,
         user_timezone: str | None,
         run_turn,
+        recorder=None,
     ):
         self.ws = websocket
         self.session = session
@@ -122,6 +136,11 @@ class VoicePipeline:
         self.patient_id = patient_id
         self.user_timezone = user_timezone
         self._run_turn = run_turn  # invoke the graph; supplied by the transport
+        # Turn-trace persistence, injected for the same reason run_turn
+        # is: the pipeline must not reach for Redis itself, or every test
+        # that builds one would open a real connection. None = no store.
+        self._recorder = recorder
+        self._local_turn_idx = 0  # fallback numbering when unrecorded
         self.segmenter = Segmenter(vad, SegmenterConfig())
         self.active: ActiveTurn | None = None
         self.speaking = False  # agent audio is playing
@@ -213,14 +232,66 @@ class VoicePipeline:
         if forced is not None:
             await self._on_hard_endpoint(forced, soft_ms=elapsed_ms)
 
+    async def _next_turn_idx(self) -> int:
+        if self._recorder is None:
+            idx = self._local_turn_idx
+            self._local_turn_idx += 1
+            return idx
+        return await self._recorder.next_turn_idx()
+
     async def _on_hard_endpoint(self, event, soft_ms: float | None = None) -> None:
         """Re-transcribe the whole utterance from onset in one clean pass.
         Fragments transcribed in isolation lose the context that makes
         them interpretable ("the sixteenth actually") and mangle boundary
-        words, so interim results are discarded, never concatenated."""
+        words, so interim results are discarded, never concatenated.
+
+        This is also the continuous-voice turn boundary: the collector is
+        opened here so STT, the confirmation gate, the graph run and the
+        streamed TTS all record into one turn. Every exit below -- STT
+        failure, a rejected hallucination, a rejected confirmation, or a
+        completed turn -- leaves through the `finally` and produces a
+        trace. An utterance that never woke the agent is exactly what you
+        open the trace viewer to see.
+
+        The graph runs inside a task created by `_start_turn`; asyncio
+        copies the current context into a new task, so that task sees
+        this same collector and mutates it in place (the assumption the
+        token sink in app/streaming.py already relies on).
+        """
         self.speech_ended_at = time.time()
         turn_id = self._pending_turn_id()
+        turn_idx = await self._next_turn_idx()
+        if self.active is not None:
+            self.active.turn_idx = turn_idx
+        with turn_collection(
+            self.session.thread_id, turn_idx, turn_id, "voice"
+        ) as collector:
+            started = time.perf_counter()
+            try:
+                await self._transcribe_and_run(event, soft_ms, turn_id)
+            finally:
+                total_ms = (time.perf_counter() - started) * 1000
+                trace = build_turn_trace(collector, total_ms)
+                emit_turn_trace(trace)
+                if self._recorder is not None:
+                    await self._recorder.persist(
+                        collector, trace, voice=collector.extras.get("voice")
+                    )
+
+    async def _transcribe_and_run(self, event, soft_ms, turn_id: str) -> None:
         metrics = TurnMetrics(turn_id=turn_id)
+        try:
+            await self._transcribe_and_run_inner(event, soft_ms, turn_id, metrics)
+        finally:
+            # The VAD/TTFA/barge-in numbers ride along on the trace as an
+            # extra rather than widening TurnTrace's wire shape. The
+            # `turn_metrics` log line that _emit_metrics writes is
+            # untouched -- scripts/stt_latency_report.py parses it.
+            record_extra(voice=asdict(metrics))
+
+    async def _transcribe_and_run_inner(
+        self, event, soft_ms, turn_id: str, metrics: TurnMetrics
+    ) -> None:
         metrics.audio_duration_ms = len(event.audio) / 32.0  # 16k int16 -> ms
         metrics.speech_duration_ms = metrics.audio_duration_ms
         metrics.endpoint_reason = event.reason
@@ -238,6 +309,9 @@ class VoicePipeline:
             )
         except Exception:
             logger.exception("transcription failed")
+            metrics.stt_total_ms = (time.perf_counter() - start) * 1000
+            record_outcome("fallback")
+            record_extra(stt_failed=True)
             await self.ws.send_json(
                 {"type": "error", "code": "stt_failed", "message": "Sorry, I couldn't hear that."}
             )
@@ -248,6 +322,11 @@ class VoicePipeline:
         metrics.no_speech_prob = final.metrics.get("no_speech_prob")
         metrics.avg_logprob = final.metrics.get("avg_logprob")
         metrics.compression_ratio = final.metrics.get("compression_ratio")
+        collector = get_collector()
+        if collector is not None:
+            collector.stt_ms = metrics.stt_total_ms
+            collector.stt_text = final.text
+            collector.stt_confidence = final.confidence
 
         if final.quality == "hallucination" or not final.text.strip():
             # Rejected audio must not wake the agent at all.
@@ -257,6 +336,11 @@ class VoicePipeline:
                 final.quality,
                 metrics.no_speech_prob,
             )
+            # Still traced: "the guard fired and the agent never ran" is
+            # a thing an operator needs to be able to see. The specific
+            # reason goes in extras, never into a metric label.
+            record_outcome("clarify")
+            record_extra(reject_reason=final.quality or "empty")
             await self.ws.send_json({"type": "state", "value": "IDLE"})
             self._retire(self.active)
             return
@@ -288,6 +372,10 @@ class VoicePipeline:
             if verdict.action != ACCEPT:
                 logger.warning(
                     "confirmation rejected (%s): %s", verdict.action, verdict.reason
+                )
+                record_outcome("clarify")
+                record_extra(
+                    confirmation_rejected=verdict.action, confirmation_reason=verdict.reason
                 )
                 await self._stop_playback(turn_id, reason="confirmation_reprompt")
                 await self._reprompt(turn_id, verdict.reprompt_text, pending)
@@ -481,6 +569,10 @@ class VoicePipeline:
             return
 
         elapsed_ms = (time.perf_counter() - start) * 1000
+        # Streaming mode synthesizes per sentence, so the turn's tts_ms is
+        # the sum across sentences. Without this the trace's tts segment
+        # is empty on the continuous path.
+        record_tts_ms(elapsed_ms)
         if turn.metrics:
             if turn.metrics.tts_first_chunk_ms is None:
                 turn.metrics.tts_first_chunk_ms = elapsed_ms
@@ -546,6 +638,22 @@ class VoicePipeline:
 
         await self._truncate_history(turn)
         self._emit_metrics(turn, route="barge_in")
+        # This usually runs long after the turn's trace was written --
+        # generation finishes well before playback, so the barged-into
+        # turn is normally already retired -- and it runs from
+        # feed_frame's stack, where the turn's collector is not the
+        # active one. Hence an amend against the stored record rather
+        # than a collector mutation. It no-ops if the turn was never
+        # stored, so it is safe to call unconditionally.
+        if self._recorder is not None and turn.metrics is not None:
+            await self._recorder.amend(
+                turn.turn_idx,
+                {
+                    "barge_in": True,
+                    "chars_heard": turn.metrics.chars_heard,
+                    "chars_generated": turn.metrics.chars_generated,
+                },
+            )
 
     async def _stop_playback(self, turn_id: str, reason: str) -> None:
         self.speaking = False

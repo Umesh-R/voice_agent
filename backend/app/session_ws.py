@@ -44,6 +44,7 @@ from app.audio.stt_client import STTClient
 from app.audio.tts_client import TTSClient
 from app.config import settings
 from app.observability import build_turn_trace, emit_turn_trace, get_tracer, turn_collection
+from app.observability.trace_sink import TurnTraceRecorder, persist_turn_trace
 from app.observability.metrics import ACTIVE_WS_SESSIONS
 from app.services.redis_client import get_redis
 from app.services.session_replay import SessionReplayStore
@@ -105,6 +106,7 @@ def _build_pipeline(websocket, session, patient_id, user_timezone, tts_client):
         patient_id=patient_id,
         user_timezone=user_timezone,
         run_turn=run_turn,
+        recorder=TurnTraceRecorder(get_redis(), session.thread_id, patient_id),
     )
 
 
@@ -315,7 +317,7 @@ async def _text_turn(
     replay = SessionReplayStore(get_redis())
     turn_idx = await replay.next_turn_idx(session.thread_id)
 
-    with turn_collection(session.thread_id, turn_idx) as collector:
+    with turn_collection(session.thread_id, turn_idx, turn_id, "text") as collector:
         with get_tracer().start_as_current_span("turn") as span:
             span.set_attribute("session_id", session.thread_id)
             span.set_attribute("turn_idx", turn_idx)
@@ -344,6 +346,9 @@ async def _text_turn(
                 total_ms = (time.perf_counter() - start) * 1000
                 trace = build_turn_trace(collector, total_ms)
                 emit_turn_trace(trace)
+                await persist_turn_trace(
+                    get_redis(), collector, trace, patient_id=patient_id
+                )
                 span.set_attribute("route", trace.route)
                 span.set_attribute("outcome", trace.outcome)
 
@@ -363,7 +368,7 @@ async def _voice_blob_turn(
     turn_id = str(uuid.uuid4())
     tracer = get_tracer()
 
-    with turn_collection(session.thread_id, turn_idx) as collector:
+    with turn_collection(session.thread_id, turn_idx, turn_id, "voice") as collector:
         with tracer.start_as_current_span("turn") as span:
             span.set_attribute("session_id", session.thread_id)
             span.set_attribute("turn_idx", turn_idx)
@@ -435,6 +440,9 @@ async def _voice_blob_turn(
                 total_ms = (time.perf_counter() - start) * 1000
                 trace = build_turn_trace(collector, total_ms)
                 emit_turn_trace(trace)
+                await persist_turn_trace(
+                    get_redis(), collector, trace, patient_id=patient_id
+                )
                 span.set_attribute("route", trace.route)
                 span.set_attribute("outcome", trace.outcome)
 

@@ -21,10 +21,42 @@ from app.ws_handler import handle_voice_session
 logging.basicConfig(level=settings.log_level)
 
 
+async def _warm_models() -> None:
+    """Load the local models before the pod reports ready.
+
+    Both are lazily constructed at their first use -- the embedder inside
+    a graph node, the VAD inside the first audio frame -- and both are
+    blocking, CPU-bound loads. Left lazy, that cost lands in a user's turn
+    and stalls the whole event loop while it happens; the gateway runs one
+    uvicorn worker, so it stalls every *other* session too. Paying it here
+    keeps /readyz false until the pod can actually serve a fast first turn.
+
+    The two warm differently. `_get_embedder` memoizes a module-level
+    instance, so this call *is* the load every later turn reuses. The VAD
+    deliberately does not memoize -- Silero carries RNN state between
+    frames, so sessions must not share one -- and this call warms the
+    expensive shared part instead: importing torch, importing silero_vad,
+    and initializing the onnxruntime provider.
+
+    Each is best-effort: a text-only install has no `voice` extra, and a
+    failure to pre-warm must not stop the gateway from starting -- both
+    call sites still construct lazily and handle their own absence.
+    """
+    from app.services.semantic_cache import _get_embedder
+
+    with suppress(Exception):
+        await asyncio.to_thread(_get_embedder)
+    with suppress(Exception):
+        from app.audio.segmenter import load_silero_vad
+
+        await asyncio.to_thread(load_silero_vad)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_tracing()
     await init_checkpointer()
+    await _warm_models()
     # Graceful shutdown: on SIGTERM stop accepting new sessions while
     # in-flight turns finish. terminationGracePeriodSeconds must exceed
     # the longest turn (see deploy/k8s/gateway-deployment.yaml).

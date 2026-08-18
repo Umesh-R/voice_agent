@@ -40,6 +40,7 @@ from app.observability import (
     get_tracer,
     turn_collection,
 )
+from app.observability.trace_sink import persist_turn_trace
 from app.services.redis_client import get_redis
 from app.services.session_replay import SessionReplayStore
 
@@ -137,7 +138,8 @@ async def _handle_turn(
     turn_idx = await replay.next_turn_idx(session_id)
     tracer = get_tracer()
 
-    with turn_collection(session_id, turn_idx) as collector:
+    modality = "text" if text_input is not None else "voice"
+    with turn_collection(session_id, turn_idx, modality=modality) as collector:
         with tracer.start_as_current_span("turn") as turn_span:
             turn_span.set_attribute("session_id", session_id)
             turn_span.set_attribute("turn_idx", turn_idx)
@@ -151,6 +153,9 @@ async def _handle_turn(
                 total_ms = (time.perf_counter() - start) * 1000
                 trace = build_turn_trace(collector, total_ms)
                 emit_turn_trace(trace)
+                await persist_turn_trace(
+                    get_redis(), collector, trace, patient_id=patient_id
+                )
                 turn_span.set_attribute("route", trace.route)
                 turn_span.set_attribute("outcome", trace.outcome)
 

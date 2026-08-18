@@ -2,7 +2,9 @@
 
 Rule-based first (cheap, instant) so most turns never pay an LLM call just
 to route; falls back to a one-word Haiku classification only when the
-keyword heuristic is ambiguous. If a booking is already in progress
+keyword heuristic is ambiguous. A bare greeting doesn't route at all --
+it takes the `finalize` edge with a canned welcome, so the commonest
+opening turn costs zero LLM calls. If a booking is already in progress
 (booking_context is non-empty), turns normally stay on the booking branch
 so multi-turn slot-filling ("yes", "2pm works") isn't mis-routed to faq --
 unless the utterance looks like an off-topic question, which starts the
@@ -46,6 +48,37 @@ _BOOKING_KEYWORDS = (
     "availability", "doctor", "dr.", "dr ", "confirm", "schedule",
 )
 
+# Checked only after the booking keywords, so "what does an appointment
+# cost" still routes to booking. Their job is narrow: keep the Haiku
+# classifier for genuinely ambiguous input instead of paying a round trip
+# to route the questions people actually ask most.
+_FAQ_KEYWORDS = (
+    "hour", "open", "close", "cost", "price", "fee", "charge", "refund",
+    "insurance", "payment", "located", "location", "address",
+)
+
+# A bare greeting is answered from a constant, not a model: it costs two
+# serialized LLM round trips otherwise (one to classify, one to answer) to
+# produce a reply that never usefully varies. Written to read correctly in
+# a chat window *and* survive sanitize_for_speech unchanged -- no markdown,
+# no digits, nothing that needs a modality variant. Being a fixed string is
+# also what lets the per-sentence TTS cache hit it on every voice session.
+GREETING_TEXT = (
+    "Hello! I'm the assistant for our online doctor appointment booking "
+    "service. I can book an appointment for you, cancel or reschedule one "
+    "you already have, check which doctors are available and when, and "
+    "answer questions about how the service works. What would you like to do?"
+)
+
+_GREETINGS = frozenset(
+    {
+        "hi", "hii", "hiii", "hello", "helo", "hey", "heya", "yo",
+        "hi there", "hello there", "hey there",
+        "good morning", "good afternoon", "good evening",
+        "greetings", "howdy", "namaste",
+    }
+)
+
 EXIT_CONFIRMATION_TEXT = (
     "Happy to help with that -- but you're in the middle of booking an "
     "appointment. Do you want to exit the booking? If yes, your booking "
@@ -76,7 +109,16 @@ def _keyword_route(text: str) -> str | None:
     lowered = text.lower()
     if any(kw in lowered for kw in _BOOKING_KEYWORDS):
         return "booking"
+    if any(kw in lowered for kw in _FAQ_KEYWORDS):
+        return "faq"
     return None
+
+
+def _is_greeting(text: str) -> bool:
+    """Whole-utterance match only. "hi" is a greeting; "hi, can I book
+    something for Tuesday" is a booking turn that happens to open with
+    one, and must not be answered with the canned welcome."""
+    return " ".join(_words(text)) in _GREETINGS
 
 
 def _yes_no(text: str) -> str | None:
@@ -101,13 +143,13 @@ def _wants_resume(text: str) -> bool:
 
 
 async def _classify(system_prompt: str, utterance: str) -> str:
-    from app.agent.llm import get_llm
+    from app.agent.llm import get_classifier_llm, message_text
 
-    llm = get_llm()
+    llm = get_classifier_llm()
     resp = await traced_llm_invoke(
         llm, [SystemMessage(content=system_prompt), HumanMessage(content=utterance)]
     )
-    return resp.content.strip().lower()
+    return message_text(resp).strip().lower()
 
 
 async def _resolve_exit_confirmation(utterance: str, ctx: dict, update: dict) -> dict:
@@ -211,6 +253,17 @@ async def intent_router(state: ConversationState) -> dict:
         return _route_while_paused(utterance, update)
     if ctx:
         return await _route_mid_booking(utterance, ctx, update)
+
+    if _is_greeting(utterance):
+        # `finalize` goes straight to response_finalizer, so this turn
+        # costs no LLM call and no embedding. Reached only with an empty
+        # booking_context -- a "hi" dropped mid-booking is handled above.
+        return {
+            **update,
+            "route": "finalize",
+            "messages": [*update["messages"], AIMessage(content=GREETING_TEXT)],
+            "final_response_text": GREETING_TEXT,
+        }
 
     route = _keyword_route(utterance)
     streak = 0

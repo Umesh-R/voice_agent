@@ -18,7 +18,7 @@ from app.agent.nodes.response_finalizer import response_finalizer
 from app.agent.nodes.semantic_cache_check import semantic_cache_check
 from app.agent.nodes.tool_executor import tool_executor
 from app.agent.state import ConversationState
-from app.observability import record_route
+from app.observability import observed_node, record_route
 
 
 def _route_after_gate(state: ConversationState) -> str:
@@ -87,16 +87,27 @@ def _route_after_resolve(state: ConversationState) -> str:
 def build_graph() -> StateGraph:
     graph = StateGraph(ConversationState)
 
-    graph.add_node("confidence_gate", confidence_gate)
-    # graph.add_node("handoff", handoff)  # handoff (disabled)
-    graph.add_node("intent_router", intent_router)
-    graph.add_node("semantic_cache_check", semantic_cache_check)
-    graph.add_node("faq_answer", faq_answer)
-    graph.add_node("booking_agent", booking_agent)
-    graph.add_node("confirmation_prepare", confirmation_prepare)
-    graph.add_node("confirmation_resolve", confirmation_resolve)
-    graph.add_node("tool_executor", tool_executor)
-    graph.add_node("response_finalizer", response_finalizer)
+    # Every node is wrapped so its duration and returned state delta land
+    # in the turn's collector (app/observability/node_trace.py). The name
+    # passed to observed_node is the same literal as the registered node
+    # name on purpose -- the trace viewer's node timeline is only useful
+    # if those two can never drift.
+    graph.add_node("confidence_gate", observed_node("confidence_gate", confidence_gate))
+    # graph.add_node("handoff", observed_node("handoff", handoff))  # handoff (disabled)
+    graph.add_node("intent_router", observed_node("intent_router", intent_router))
+    graph.add_node(
+        "semantic_cache_check", observed_node("semantic_cache_check", semantic_cache_check)
+    )
+    graph.add_node("faq_answer", observed_node("faq_answer", faq_answer))
+    graph.add_node("booking_agent", observed_node("booking_agent", booking_agent))
+    graph.add_node(
+        "confirmation_prepare", observed_node("confirmation_prepare", confirmation_prepare)
+    )
+    graph.add_node(
+        "confirmation_resolve", observed_node("confirmation_resolve", confirmation_resolve)
+    )
+    graph.add_node("tool_executor", observed_node("tool_executor", tool_executor))
+    graph.add_node("response_finalizer", observed_node("response_finalizer", response_finalizer))
 
     graph.add_edge(START, "confidence_gate")
     graph.add_conditional_edges(

@@ -16,7 +16,12 @@ from langchain_core.messages import BaseMessage
 
 from app.observability.metrics import TOOL_ERROR
 from app.observability.tracing import get_tracer
-from app.observability.turn_context import record_llm, record_tool, record_tool_error
+from app.observability.turn_context import (
+    record_first_token,
+    record_llm,
+    record_tool,
+    record_tool_error,
+)
 
 F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
 
@@ -43,7 +48,13 @@ async def traced_llm_invoke(
         if use_stream:
             full: Any = None
             async for chunk in llm.astream(messages):
-                await emit_token(_chunk_text(chunk))
+                text = _chunk_text(chunk)
+                if text:
+                    # First *visible* delta of the turn -- leading chunks
+                    # can carry metadata with no text, and those aren't
+                    # what the user perceives as the response starting.
+                    record_first_token()
+                await emit_token(text)
                 full = chunk if full is None else full + chunk
             resp = full if full is not None else await llm.ainvoke(messages)
         else:
@@ -51,7 +62,15 @@ async def traced_llm_invoke(
     elapsed_ms = (time.perf_counter() - start) * 1000
 
     usage = getattr(resp, "usage_metadata", None) or {}
-    record_llm(elapsed_ms, int(usage.get("input_tokens") or 0))
+    # Anthropic reports prompt-cache reads under input_token_details; a
+    # persistent 0 here means the cached prefix never hit (see the prompt
+    # caching note in CLAUDE.md).
+    details = usage.get("input_token_details") or {}
+    record_llm(
+        elapsed_ms,
+        int(usage.get("input_tokens") or 0),
+        int(details.get("cache_read") or 0),
+    )
     return resp
 
 

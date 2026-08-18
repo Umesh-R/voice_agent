@@ -287,6 +287,28 @@ def test_sanitized_speech_never_contains_markdown_characters():
     assert not MD_CHARS.search(sanitize_for_speech(nasty))
 
 
+@pytest.mark.parametrize(
+    "constant",
+    [
+        "GREETING_TEXT",
+        "EXIT_CONFIRMATION_TEXT",
+        "BOOKING_ON_HOLD_TEXT",
+    ],
+)
+def test_canned_replies_are_one_string_for_both_modalities(constant):
+    """These are emitted verbatim on both the chat and the speech path, so
+    each has to read correctly typed *and* spoken -- there is no per-
+    modality variant to fall back on, and a modality branch here would
+    violate the layering rule this module enforces. Byte-stability under
+    the sanitizer is also what lets the per-sentence TTS cache hit them."""
+    import app.agent.nodes.intent_router as router
+
+    text = getattr(router, constant)
+    assert not MD_CHARS.search(text), f"{constant} carries markdown"
+    assert not re.search(r"\d", text), f"{constant} has a numeral; spell it out"
+    assert sanitize_for_speech(text) == text, f"{constant} is rewritten before synthesis"
+
+
 # ------------------------------------------------------------ cache keys
 
 

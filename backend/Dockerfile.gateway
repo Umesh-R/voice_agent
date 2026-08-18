@@ -12,6 +12,15 @@ RUN pip install --no-cache-dir \
     --extra-index-url https://download.pytorch.org/whl/cpu \
     ".[voice]"
 
+# Bake the semantic cache's embedding model into the image, the same way
+# stt-service bakes whisper. Without this, fastembed downloads ~130 MB
+# from HuggingFace lazily -- on the first FAQ turn, inside the request,
+# on the event loop -- which is several seconds of dead air for whoever
+# happens to ask the first question after a deploy. FASTEMBED_CACHE_PATH
+# must stay set at runtime too, or the download repeats.
+ENV FASTEMBED_CACHE_PATH=/opt/fastembed
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')"
+
 COPY app ./app
 
 EXPOSE 8000

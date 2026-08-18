@@ -1,0 +1,57 @@
+# Read-only conversation trace viewer (app/trace_viewer). Runs the same
+# gateway image with a different uvicorn entrypoint, reads Redis directly
+# and never calls the gateway -- browser polling must not land on the
+# latency-critical process.
+#
+# Deliberately NOT added to ingress.yaml. Like /internal/*, this is a
+# cluster-local operator surface: trace records carry transcripts and the
+# agent's replies, and reachability is the whole security model. Reach it
+# with the NodePort below or `kubectl port-forward svc/trace-viewer 8004`.
+#
+# One replica and no KEDA ScaledObject on purpose: this is an operator
+# tool with no long-lived connections, not a traffic tier.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trace-viewer
+  namespace: voice-booking
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trace-viewer
+  template:
+    metadata:
+      labels:
+        app: trace-viewer
+    spec:
+      containers:
+        - name: trace-viewer
+          image: voice-booking-gateway:local
+          imagePullPolicy: IfNotPresent
+          command:
+            ["uvicorn", "app.trace_viewer.main:app", "--host", "0.0.0.0", "--port", "8004"]
+          ports:
+            - containerPort: 8004
+          envFrom:
+            - configMapRef:
+                name: app-config
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8004
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8004
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
